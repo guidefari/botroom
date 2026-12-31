@@ -63,7 +63,7 @@ export function decideCrossing(
     },
   });
   return refusal
-    ? { ...decision, decision: 'deny', reason: refusal, capabilityId: null }
+    ? { ...decision, step: 1, decision: 'deny', reason: refusal, capabilityId: null }
     : decision;
 }
 

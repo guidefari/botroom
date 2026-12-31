@@ -1,7 +1,7 @@
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { createDreamGenerator } from '../../memory/index.ts';
 import { WORKSPACE_OWNER } from '../../access/index.ts';
-import { toolEffect } from '../../policy/index.ts';
+import { searchProviderRoute, toolEffect } from '../../policy/index.ts';
 import {
   Doctor,
   DoctorNightly,
@@ -11,7 +11,6 @@ import {
 } from '../../doctor/index.ts';
 import { ConnectorChecks, clearsSignInFailure } from '../../connectors/index.ts';
 import { BlockedRequests } from '../../work/index.ts';
-import { DEFAULT_SEARCH_PROVIDER } from '../../tools/index.ts';
 import type { Late } from './late.ts';
 import type { BackgroundInput } from './background-options.ts';
 
@@ -102,7 +101,9 @@ export function wireDoctor(before: BackgroundInput, late: Late, extra: Extra) {
       if (!run || store.run(chatId)?.id !== run.id) return null;
       if (
         target.kind === 'search-key' &&
-        (scheduleRuns.forTask(chatId) || !before.personRequested(store.chat(chatId)))
+        (!searchProviderRoute(target.provider) ||
+          scheduleRuns.forTask(chatId) ||
+          !before.personRequested(store.chat(chatId)))
       )
         return null;
       return recoveryContext(chatId, run.rootRunId);
@@ -121,16 +122,31 @@ export function wireDoctor(before: BackgroundInput, late: Late, extra: Extra) {
         return false;
       if (target.kind === 'search-key') {
         if (scheduleRuns.forTask(row.chatId)) return false;
+        const route = searchProviderRoute(target.provider);
+        if (!route) return false;
         try {
-          return (
-            target.provider === DEFAULT_SEARCH_PROVIDER &&
-            !!before.webSearch.credentials
-              .forAccount(row.account, target.provider)
-              .credential?.get()
-          );
+          if (
+            !before.webSearch.credentials.forAccount(row.account, route.provider).credential?.get()
+          )
+            return false;
         } catch {
           return false;
         }
+        return (
+          policy.decideSearchProvider({
+            provider: route.provider,
+            chatId: row.chatId,
+            botId: bot.id,
+            account: row.account,
+            principals: [...chat.lineage, bot.id],
+            rootRunId: row.rootRunId,
+            trust: {
+              labels: store.requestLabels(row.rootRunId),
+              untrusted: store.readUntrusted(row.rootRunId),
+              unattended: execution.trustOfRoot?.(row.rootRunId)?.unattended === true,
+            },
+          }).decision === 'allow'
+        );
       }
       if (target.kind === 'computer') {
         const binding = store.db

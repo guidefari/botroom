@@ -9,6 +9,13 @@ export {
   assertVoiceLookupAllowed,
 } from './voice-lookup.ts';
 export { Policy, EFFECTS, toolEffect, policyForAudience } from './policy.ts';
+export { decideSearchProvider, searchProviderRoute } from './search-provider-policy.ts';
+export type {
+  ExplicitSearchProvider,
+  SearchProviderDecision,
+  SearchProviderDecisionRequest,
+  SearchProviderRoute,
+} from './search-provider-policy.ts';
 export { hasInteractiveApproval } from './interactive-approval.ts';
 export {
   CODE_MODE_DIRECT_ONLY,
