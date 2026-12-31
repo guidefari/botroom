@@ -122,6 +122,7 @@
       "id": "search",
       "sourceFiles": [
         "server/tools/web-search.ts",
+        "server/tools/search-runtime.ts",
         "server/tools/exa-search.ts",
         "server/tools/exa-provider.ts",
         "server/tools/treg.ts",
@@ -755,6 +756,12 @@
       "source": "server/tools/web-search.ts",
       "line": 395,
       "call": "response = await hold.fetch(this.fetchImpl)(`${this.base(spec)}/search`, {"
+    },
+    {
+      "family": "search",
+      "source": "server/tools/search-runtime.ts",
+      "line": 377,
+      "call": "fetch: hold.fetch(host.fetchImpl),"
     },
     {
       "family": "search",

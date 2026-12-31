@@ -18,10 +18,12 @@ import { DEFAULT_SEARCH_PROVIDER, searchProvider, type SearchProvider } from './
 import { fenceSafe } from '../trust/index.ts';
 import { WebSearchError, searchSettings, saveSearchKey } from './web-search-settings.ts';
 import { executeTavilySearch } from './tavily-search.ts';
+import { createSearchRuntime, tavilyMeteredSpec, type SearchRuntime } from './search-runtime.ts';
 import { searchTreg, TREG } from './treg.ts';
 import { Lru, bounded } from './web-search-cache.ts';
 import {
   LIMITS,
+  NO_SEARCH_GUIDANCE,
   UNTRUSTED_NOTE,
   checkArgs,
   normaliseUrl,
@@ -47,7 +49,7 @@ export type MeteredProviderSpec = {
   readonly costMeta?: CostMeta;
 };
 export type MeteredProviderError = {
-  readonly status: 'no_key' | 'provider_error';
+  readonly status: 'no_key' | 'provider_error' | 'refused';
   readonly reason?: string;
   readonly retryable?: boolean;
   readonly tried?: string[];
@@ -83,8 +85,6 @@ type WebSearchOptions = {
 const CACHE_MS = 600_000;
 const CACHE_ENTRIES = 200;
 const TIMEOUT_MS = 10_000;
-const NO_SEARCH_GUIDANCE =
-  'Check relevant saved evidence or known primary pages with web_read. Use your own browser to visit public HTTPS sites directly. Respect the same spending limits on every route. If current facts remain unverified, say so.';
 
 export class WebSearch {
   declare keys: SearchKeys;
@@ -101,6 +101,7 @@ export class WebSearch {
   declare sources: Map<string, Map<string, string>>;
   declare holds: PersonalSpendHolds;
   declare reserved: Map<string, Micros>;
+  declare routing: SearchRuntime;
 
   constructor({
     keys,
@@ -138,6 +139,7 @@ export class WebSearch {
       (account) => this.reserved.get(account) ?? 0,
       (account) => this.holds.unknown(account),
     );
+    this.routing = createSearchRuntime(this);
   }
   base(spec: Pick<SearchProvider, 'id' | 'base'>) {
     return this.endpoints[spec.id] ?? spec.base;
@@ -267,6 +269,10 @@ export class WebSearch {
         reason: 'budget',
         message: `Didn’t search: this month’s web search budget is used. The person can raise it in Settings › Usage & limits.${this.holds.unknown(holder).length || this.holds.unknown(account).length ? ` ${UNKNOWN_SPEND}` : ''}`,
       };
+    const onAbort = () => {
+      hold.finish();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
     try {
       const outcome = await execute(key, hold);
       if (outcome.error) {
@@ -293,6 +299,7 @@ export class WebSearch {
       this.cache.set(cacheKey, outcome.results);
       return { status: 'ok', results: outcome.results, cached: false };
     } finally {
+      signal?.removeEventListener('abort', onAbort);
       hold.finish();
     }
   }
@@ -349,15 +356,23 @@ export class WebSearch {
         };
       return { ...base, status: 'ok', results, note: UNTRUSTED_NOTE };
     }
+    const routed = await this.routing.searchExplicit(account, checked, scope);
+    if (routed !== null) return routed;
+    return this.searchDefault(account, checked, scope);
+  }
+
+  protected async searchDefault(
+    account: string,
+    checked: CheckedQuery,
+    scope: SearchScope = {},
+  ): Promise<SearchOutcome> {
+    const { runId = null, rootRunId = null, signal } = scope;
+    const spec = searchProvider(DEFAULT_SEARCH_PROVIDER);
+    if (!spec) throw new WebSearchError('Unknown search provider.');
     const base = { query: fenceSafe(checked.query, LIMITS.queryChars), provider: spec.id };
     const raw = await this.queryProvider(
       account,
-      {
-        ...spec,
-        missingKeyMessage: `Web search isn’t set up. The person can add a ${spec.label} key in Settings → Tools → Web search (1,000 free searches a month). ${NO_SEARCH_GUIDANCE}`,
-        costQuantity: { searches: 1, credits: 1 },
-        costMeta: { depth: 'basic' },
-      },
+      tavilyMeteredSpec(spec),
       checked,
       async (key, hold) => {
         const outcome = await this.call(spec, key, checked, hold, signal);
