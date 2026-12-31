@@ -526,10 +526,18 @@ export {
   VoiceSpeak,
   VoiceSpeakQuery,
   VoiceTranscribeQuery,
+  CORRUPT_SEARCH_PREFERENCE_CODE,
+  SearchKeyVerification,
+  SearchProviderId,
+  SearchRoutingPreference,
+  SearchStrategy,
   WebSearch,
+  WebSearchExa,
   WebSearchKey,
   WebSearchKeyRemove,
+  WebSearchRoutingSet,
 } from './schemas/settings.ts';
+export type { SearchRoutingPreferenceValue } from './schemas/settings.ts';
 export * as settings from './schemas/settings.ts';
 export { ConstraintDecided, ConstraintDecision } from './schemas/constraints.ts';
 export {

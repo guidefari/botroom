@@ -4,6 +4,7 @@ import {
   OnboardingStep,
   PreferenceChange,
   PreferenceUndo,
+  WebSearchRoutingSet,
 } from '../../contracts/index.ts';
 
 import type { z } from 'zod';
@@ -90,6 +91,7 @@ export type SettingsDependencies = {
     change: { provider: string; key: string } | { provider: 'treg'; enabled: boolean },
   ) => Promise<unknown>;
   removeSearchKey: (principal: Principal, provider: string) => unknown;
+  setSearchRouting: (principal: Principal, change: z.infer<typeof WebSearchRoutingSet>) => unknown;
   managedConnections: (principal: Principal) => unknown;
   changeManagedConnection: (principal: Principal, input: unknown) => Promise<unknown>;
   mcpServers: (principal: Principal) => unknown;

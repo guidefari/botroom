@@ -84,6 +84,7 @@ export function registerSettingsRoutes(app: Hono<Environment>, ctx: SettingsRout
   read('/api/v1/web-search', (ops, p) => ops.readWebSearch(p));
   write('/api/v1/web-search/key', (ops, p, _, body) => ops.setSearchKey(p, body));
   write('/api/v1/web-search/key/remove', (ops, p, _, body) => ops.removeSearchKey(p, body));
+  write('/api/v1/web-search/routing', (ops, p, _, body) => ops.setSearchRouting(p, body));
   read('/api/v1/managed-connections', (ops, p) => ops.readManagedConnections(p));
   write('/api/v1/managed-connections', (ops, p, _, body) => ops.changeManagedConnection(p, body));
   read('/api/v1/mcp-servers', (ops, p) => ops.readMcpServers(p));

@@ -13,7 +13,14 @@ import {
 } from './message-interaction-routes.ts';
 import { calls, devices } from '../../contracts/index.ts';
 import { z } from 'zod';
-import { SubmitMessage } from '../../contracts/index.ts';
+import {
+  SearchKeyVerification,
+  SearchProviderId,
+  SearchRoutingPreference,
+  SearchStrategy,
+  SubmitMessage,
+  WebSearchExa,
+} from '../../contracts/index.ts';
 import {
   ApprovalDecision,
   ApprovalRecheck,
@@ -251,6 +258,11 @@ export function openApiSchemas() {
     GroupDraft,
     ...COMPUTER_OUTPUTS,
     ...COMPUTER_ENVELOPES,
+    SearchProviderId,
+    SearchStrategy,
+    SearchKeyVerification,
+    SearchRoutingPreference,
+    WebSearchExa,
     ...SETTINGS_OUTPUTS,
     ...SETTINGS_ENVELOPES,
     ...TRUST_OUTPUTS,
@@ -308,6 +320,9 @@ export function openApiSchemas() {
     ...PROVIDER_INPUTS,
     ...SURFACE_INPUTS,
     ...COMPUTER_INPUTS,
+    SearchProviderId,
+    SearchStrategy,
+    SearchRoutingPreference,
     ...SETTINGS_INPUTS,
     ...TRUST_INPUTS,
   }))

@@ -65,6 +65,8 @@ export const KEEP = Object.freeze({
   trust_migrations:
     'The one-time trust migrations this database has run (D-607); kept so none runs twice.',
   treg_settings: "Each account's switch for Treg social searches and product reviews.",
+  search_routing_preferences:
+    "Each account's web search routing preference (strategy and provider order); belongs to the account, not to a bot or chat.",
   provider_keys:
     "Each account's own encrypted provider keys (OpenRouter, every speech provider, web search and Home Assistant).",
   home_assistant_links: "Each account's own Home Assistant address; its token is in provider_keys.",

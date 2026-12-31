@@ -11,7 +11,11 @@ import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { createAccess } from '../../server/access/index.ts';
 import { createRuntime } from '../../server/runtime/compose.ts';
 import { createHttpServer } from '../../server/entry/http-server.ts';
-import { parseHomeAssistant } from '../../contracts/generated/client.generated.mjs';
+import {
+  CORRUPT_SEARCH_PREFERENCE_CODE,
+  parseHomeAssistant,
+  parseWebSearch,
+} from '../../contracts/generated/client.generated.mjs';
 
 import { fixture, bounded, receipt } from '../support/paid-spend-fixture.ts';
 import { DG_A, GROQ_A, WEBM } from '../support/voice-fixture.ts';
@@ -399,6 +403,7 @@ test("a read token reads the doctor and a reply's card; a chat token answers in 
     ['/api/v1/voice/speak', { text: 'x' }],
     ['/api/v1/web-search/key', { provider: 'tavily', key: 'x' }],
     ['/api/v1/web-search/key/remove', { provider: 'tavily' }],
+    ['/api/v1/web-search/routing', { routing: { strategy: 'priority', order: ['tavily'] } }],
     ['/api/v1/home-assistant/connect', { url: 'https://x.test', token: 'x' }],
     ['/api/v1/home-assistant/remove', {}],
     ['/api/v1/doctor/run', {}],
@@ -699,4 +704,156 @@ test('a Treg key stays on its account when paused, replaced and removed', async 
   assert.equal((await save({ provider: 'treg', enabled: true })).enabled, true);
   const removed = await h.call(path + '/remove', { auth: h.owner, json: { provider: 'treg' } });
   assert.equal(removed.body.data.treg.connected, false);
+});
+
+test('web search routing enforces session auth, isolates accounts, validates input, and preserves single-provider order', async (t) => {
+  const h = await household(t);
+  const readPath = '/api/v1/web-search';
+  const routingPath = '/api/v1/web-search/routing';
+
+  assert.equal((await h.call(readPath)).status, 401);
+  assert.equal((await h.call(routingPath, { json: { routing: null } })).status, 401);
+
+  const initial = await h.call(readPath, { auth: h.owner });
+  assert.equal(initial.status, 200, JSON.stringify(initial.body));
+  const initialView = parseWebSearch(initial.body.data);
+  assert.equal(initialView.provider, 'tavily');
+  assert.equal(initialView.routing, null);
+
+  const singleExa = await h.call(routingPath, {
+    auth: h.owner,
+    json: { routing: { strategy: 'priority', order: ['exa'] } },
+  });
+  assert.equal(singleExa.status, 200, JSON.stringify(singleExa.body));
+  assert.deepEqual(parseWebSearch(singleExa.body.data).routing, {
+    strategy: 'priority',
+    order: ['exa'],
+  });
+
+  const rereadOwner = await h.call(readPath, { auth: h.owner });
+  assert.deepEqual(parseWebSearch(rereadOwner.body.data).routing, {
+    strategy: 'priority',
+    order: ['exa'],
+  });
+
+  const nalediInitial = await h.call(readPath, { auth: h.naledi });
+  assert.equal(nalediInitial.status, 200);
+  assert.equal(parseWebSearch(nalediInitial.body.data).routing, null);
+
+  const nalediBlend = await h.call(routingPath, {
+    auth: h.naledi,
+    json: { routing: { strategy: 'blend', order: ['tavily', 'exa'] } },
+  });
+  assert.equal(nalediBlend.status, 200, JSON.stringify(nalediBlend.body));
+  assert.deepEqual(parseWebSearch(nalediBlend.body.data).routing, {
+    strategy: 'blend',
+    order: ['tavily', 'exa'],
+  });
+
+  assert.deepEqual(parseWebSearch((await h.call(readPath, { auth: h.owner })).body.data).routing, {
+    strategy: 'priority',
+    order: ['exa'],
+  });
+
+  for (const invalid of [
+    {},
+    { routing: { strategy: 'priority', order: [] } },
+    { routing: { strategy: 'priority', order: ['exa', 'exa'] } },
+    { routing: { strategy: 'priority', order: ['google'] } },
+    { routing: { strategy: 'invalid', order: ['tavily'] } },
+    { routing: { strategy: 'priority', order: ['tavily'], extra: true } },
+    { routing: null, account: 'owner' },
+    { routing: 'automatic' },
+  ]) {
+    const rejected = await h.call(routingPath, { auth: h.owner, json: invalid });
+    assert.equal(rejected.status, 400, JSON.stringify(invalid));
+    assert.equal(rejected.body.error.code, 'invalid_input');
+  }
+  assert.equal(
+    (
+      await h.call(`${routingPath}?account=owner`, {
+        auth: h.owner,
+        json: { routing: null },
+      })
+    ).status,
+    400,
+  );
+
+  assert.deepEqual(parseWebSearch((await h.call(readPath, { auth: h.owner })).body.data).routing, {
+    strategy: 'priority',
+    order: ['exa'],
+  });
+
+  const reset = await h.call(routingPath, { auth: h.owner, json: { routing: null } });
+  assert.equal(reset.status, 200, JSON.stringify(reset.body));
+  assert.equal(parseWebSearch(reset.body.data).routing, null);
+  assert.equal(parseWebSearch((await h.call(readPath, { auth: h.owner })).body.data).routing, null);
+  assert.deepEqual(parseWebSearch((await h.call(readPath, { auth: h.naledi })).body.data).routing, {
+    strategy: 'blend',
+    order: ['tavily', 'exa'],
+  });
+
+  let keyChecks = 0;
+  h.runtime.webSearch.fetchImpl = async () => {
+    keyChecks++;
+    return Response.json({ org_id: 1 });
+  };
+  const tregKey = 'treg_' + randomUUID();
+  const savedTreg = await h.call('/api/v1/web-search/key', {
+    auth: h.owner,
+    json: { provider: 'treg', key: tregKey },
+  });
+  assert.equal(savedTreg.status, 200);
+  assert.equal(keyChecks, 1);
+
+  h.runtime.store.db
+    .prepare(
+      "INSERT INTO search_routing_preferences(account, strategy, provider_order, updated) VALUES('owner', 'priority', 'not-json-CORRUPT_SENTINEL', 1)",
+    )
+    .run();
+  const corruptRead = await h.call(readPath, { auth: h.owner });
+  assert.equal(corruptRead.status, 503, JSON.stringify(corruptRead.body));
+  assert.equal(corruptRead.body.error.code, 'unavailable');
+  assert.equal(corruptRead.body.error.reason, CORRUPT_SEARCH_PREFERENCE_CODE);
+  assert.equal(corruptRead.body.error.outcome, 'not_accepted');
+  assert.equal(corruptRead.body.error.retryable, false);
+  assert.doesNotMatch(JSON.stringify(corruptRead.body), /CORRUPT_SENTINEL/);
+
+  const corruptKeySave = await h.call('/api/v1/web-search/key', {
+    auth: h.owner,
+    json: { provider: 'treg', key: 'treg_' + randomUUID() },
+  });
+  assert.equal(corruptKeySave.status, 503);
+  assert.equal(corruptKeySave.body.error.reason, CORRUPT_SEARCH_PREFERENCE_CODE);
+  assert.equal(keyChecks, 1);
+
+  const corruptTregToggle = await h.call('/api/v1/web-search/key', {
+    auth: h.owner,
+    json: { provider: 'treg', enabled: false },
+  });
+  assert.equal(corruptTregToggle.status, 503);
+  assert.equal(corruptTregToggle.body.error.reason, CORRUPT_SEARCH_PREFERENCE_CODE);
+  assert.equal(h.runtime.webSearch.tregEnabled('owner'), true);
+
+  const corruptKeyRemove = await h.call('/api/v1/web-search/key/remove', {
+    auth: h.owner,
+    json: { provider: 'treg' },
+  });
+  assert.equal(corruptKeyRemove.status, 503);
+  assert.equal(corruptKeyRemove.body.error.reason, CORRUPT_SEARCH_PREFERENCE_CODE);
+  assert.ok(h.runtime.webSearch.keys.keyId('owner', 'treg'));
+
+  assert.deepEqual(parseWebSearch((await h.call(readPath, { auth: h.naledi })).body.data).routing, {
+    strategy: 'blend',
+    order: ['tavily', 'exa'],
+  });
+
+  const recovered = await h.call(routingPath, { auth: h.owner, json: { routing: null } });
+  assert.equal(recovered.status, 200, JSON.stringify(recovered.body));
+  const recoveredView = parseWebSearch(recovered.body.data);
+  assert.equal(recoveredView.routing, null);
+  assert.equal(recoveredView.treg?.connected, true);
+  assert.equal(recoveredView.treg?.enabled, true);
+  assert.equal(recoveredView.treg?.last4, tregKey.slice(-4));
+  assert.equal(parseWebSearch((await h.call(readPath, { auth: h.owner })).body.data).routing, null);
 });

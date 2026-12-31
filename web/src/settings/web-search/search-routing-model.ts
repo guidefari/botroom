@@ -1,12 +1,17 @@
+import { CORRUPT_SEARCH_PREFERENCE_CODE } from '../../../../contracts/generated/client.generated.mjs';
+import type {
+  SearchProviderId,
+  SearchRoutingPreference,
+  SearchStrategy,
+} from '../../../../contracts/generated/api-types.generated.ts';
 import type { Tone } from '@/forms';
 
-export type SearchProviderId = 'tavily' | 'exa';
-
-export type SearchStrategy = 'priority' | 'blend';
+export { CORRUPT_SEARCH_PREFERENCE_CODE };
+export type { SearchProviderId, SearchRoutingPreference, SearchStrategy };
 
 export type SearchRoutingValue = {
-  readonly strategy: SearchStrategy;
-  readonly order: readonly SearchProviderId[];
+  readonly strategy: SearchRoutingPreference['strategy'];
+  readonly order: readonly SearchRoutingPreference['order'][number][];
 };
 
 export type ProviderReadinessSource = 'personal' | 'household' | 'environment';

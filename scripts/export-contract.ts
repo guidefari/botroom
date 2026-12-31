@@ -155,7 +155,7 @@ export { parseLibraryList, parseLibrarySaved, parseLibraryRemoved, parseLibraryD
 export { parseConnection } from '../schemas/connection.ts';
 export { parseDoctor, parseDoctorCase, parseDoctorRan, parseDoctorSettingsSaved, parseDoctorSkipped } from '../schemas/doctor.ts';
 export { parseConnectorDismissed, parseConnectorRechecked } from '../schemas/connector-checks.ts';
-export { parseWebSearch } from '../schemas/web-search.ts';
+export { CORRUPT_SEARCH_PREFERENCE_CODE, parseWebSearch } from '../schemas/web-search.ts';
 export { parseManagedConnections, parseManagedConnectionReceipt } from '../schemas/managed-connectors.ts';
 export { parseMcpServers, parseMcpServerReceipt } from '../schemas/mcp-connectors.ts';
 export { parseHomeAssistant } from '../schemas/home-assistant.ts';
@@ -383,6 +383,7 @@ export declare function parseConnectorDismissed(input: unknown): import('./api-t
 export declare function parseDoctorSettingsSaved(input: unknown): DoctorSettingsSaved;
 export declare function parseDoctorSkipped(input: unknown): DoctorSkipped;
 export declare function parseConnection(input: unknown): Connection;
+export declare const CORRUPT_SEARCH_PREFERENCE_CODE = 'corrupt_search_preference';
 export declare function parseWebSearch(input: unknown): WebSearch;
 export declare function parseManagedConnections(input: unknown): ManagedConnections;
 export declare function parseManagedConnectionReceipt(input: unknown): ManagedConnectionReceipt;

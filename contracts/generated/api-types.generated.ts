@@ -294,6 +294,21 @@ export type BotComputerActed =
     };
 /**
  * This interface was referenced by `ApiSchemas`'s JSON-Schema
+ * via the `definition` "SearchProviderId".
+ */
+export type SearchProviderId = "tavily" | "exa";
+/**
+ * This interface was referenced by `ApiSchemas`'s JSON-Schema
+ * via the `definition` "SearchStrategy".
+ */
+export type SearchStrategy = "priority" | "blend";
+/**
+ * This interface was referenced by `ApiSchemas`'s JSON-Schema
+ * via the `definition` "SearchKeyVerification".
+ */
+export type SearchKeyVerification = "remote" | "first_use";
+/**
+ * This interface was referenced by `ApiSchemas`'s JSON-Schema
  * via the `definition` "DoctorSettingsSaved".
  */
 export type DoctorSettingsSaved =
@@ -1224,6 +1239,7 @@ export interface CapabilitiesEnvelope {
       | "web_search.read"
       | "web_search.key.set"
       | "web_search.key.remove"
+      | "web_search.routing.set"
       | "managed_connections.read"
       | "managed_connections.change"
       | "mcp_servers.read"
@@ -11030,6 +11046,45 @@ export interface BotComputerTakeoverDismissedEnvelope {
 }
 /**
  * This interface was referenced by `ApiSchemas`'s JSON-Schema
+ * via the `definition` "SearchRoutingPreference".
+ */
+export interface SearchRoutingPreference {
+  strategy: SearchStrategy;
+  /**
+   * @minItems 1
+   * @maxItems 2
+   */
+  order: [SearchProviderId] | [SearchProviderId, SearchProviderId];
+}
+/**
+ * This interface was referenced by `ApiSchemas`'s JSON-Schema
+ * via the `definition` "WebSearchExa".
+ */
+export interface WebSearchExa {
+  provider: string;
+  label: string;
+  price: string;
+  storage: boolean;
+  allowed: boolean;
+  connected: boolean;
+  usingHouseholdKey: boolean;
+  readable: boolean | null;
+  last4: string | null;
+  householdCanUse?: boolean;
+  setup: {
+    keysUrl: string;
+    linkLabel: string;
+    steps: string[];
+    cost: string;
+    [k: string]: unknown;
+  };
+  verification: SearchKeyVerification;
+  verificationNote: string;
+  hostConfigured: boolean;
+  [k: string]: unknown;
+}
+/**
+ * This interface was referenced by `ApiSchemas`'s JSON-Schema
  * via the `definition` "ConnectorRechecked".
  */
 export interface ConnectorRechecked {
@@ -11425,6 +11480,10 @@ export interface WebSearch {
     cost: string;
     [k: string]: unknown;
   };
+  verification?: SearchKeyVerification;
+  verificationNote?: string;
+  exa?: WebSearchExa;
+  routing?: SearchRoutingPreference | null;
   budget: {
     capMicros: number | null;
     spentMicros: number;
@@ -14850,6 +14909,13 @@ export interface VoicePrepare {
  */
 export interface WebSearchKeyRemove {
   provider: string;
+}
+/**
+ * This interface was referenced by `ApiSchemas`'s JSON-Schema
+ * via the `definition` "WebSearchRoutingSet".
+ */
+export interface WebSearchRoutingSet {
+  routing: SearchRoutingPreference | null;
 }
 /**
  * This interface was referenced by `ApiSchemas`'s JSON-Schema

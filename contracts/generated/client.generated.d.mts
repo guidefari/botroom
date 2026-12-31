@@ -289,6 +289,7 @@ export declare function parseConnectorDismissed(input: unknown): import('./api-t
 export declare function parseDoctorSettingsSaved(input: unknown): DoctorSettingsSaved;
 export declare function parseDoctorSkipped(input: unknown): DoctorSkipped;
 export declare function parseConnection(input: unknown): Connection;
+export declare const CORRUPT_SEARCH_PREFERENCE_CODE = 'corrupt_search_preference';
 export declare function parseWebSearch(input: unknown): WebSearch;
 export declare function parseManagedConnections(input: unknown): ManagedConnections;
 export declare function parseManagedConnectionReceipt(input: unknown): ManagedConnectionReceipt;
