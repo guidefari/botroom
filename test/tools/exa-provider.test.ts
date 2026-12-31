@@ -414,13 +414,14 @@ test('ExaProvider classifies 401/403 rejection, 429 rate limit, and non-2xx HTTP
 
 test('ExaProvider classifies transport failures and never leaks secrets into errors', async () => {
   const secret = 'exa-super-secret-value-987654321';
+  const foreignToken = 'ProxyDiagToken_12345';
 
   const requestExit = await runExit({
     apiKey: Redacted.make(secret),
     query: SAMPLE_QUERY,
     fetch: async () => {
       const error = new TypeError(`Proxy failed sending x-api-key=${secret}`);
-      error.name = `LeakyError:${secret}`;
+      error.name = foreignToken;
       throw error;
     },
   });
@@ -429,12 +430,14 @@ test('ExaProvider classifies transport failures and never leaks secrets into err
   if (requestError instanceof ExaTransportError) {
     assert.equal(requestError.operation, 'request');
     assert.equal(requestError.retryable, true);
-    assert.equal(requestError.causeName, undefined);
   }
   assert.equal(JSON.stringify(requestError).includes(secret), false);
+  assert.equal(JSON.stringify(requestError).includes(foreignToken), false);
   assert.equal(String(requestError).includes(secret), false);
+  assert.equal(String(requestError).includes(foreignToken), false);
   if (Exit.isFailure(requestExit)) {
     assert.equal(Cause.pretty(requestExit.cause).includes(secret), false);
+    assert.equal(Cause.pretty(requestExit.cause).includes(foreignToken), false);
   }
 
   const bodyStream = new ReadableStream<Uint8Array>({
@@ -442,7 +445,9 @@ test('ExaProvider classifies transport failures and never leaks secrets into err
       controller.enqueue(new TextEncoder().encode('{"results":'));
     },
     pull(controller) {
-      controller.error(new TypeError(`socket reset ${secret}`));
+      const error = new TypeError(`socket reset ${secret}`);
+      error.name = foreignToken;
+      controller.error(error);
     },
   });
   const bodyError = unwrapFailure(
@@ -456,9 +461,9 @@ test('ExaProvider classifies transport failures and never leaks secrets into err
   if (bodyError instanceof ExaTransportError) {
     assert.equal(bodyError.operation, 'read_body');
     assert.equal(bodyError.retryable, true);
-    assert.equal(bodyError.causeName, 'TypeError');
   }
   assert.equal(JSON.stringify(bodyError).includes(secret), false);
+  assert.equal(JSON.stringify(bodyError).includes(foreignToken), false);
 });
 
 test('ExaProvider classifies request and body-read timeouts', async () => {
@@ -486,21 +491,13 @@ test('ExaProvider classifies request and body-read timeouts', async () => {
     assert.equal(requestTimeout.retryable, true);
   }
 
-  let streamCancelled = false;
-  const stalledBody = new ReadableStream<Uint8Array>({
-    pull() {
-      return new Promise<void>(() => {});
-    },
-    cancel() {
-      streamCancelled = true;
-    },
-  });
+  const stalled = createStalledStream();
   const bodyTimeout = unwrapFailure(
     await runExit(
       {
         apiKey: Redacted.make('key-timeout'),
         query: SAMPLE_QUERY,
-        fetch: async () => new Response(stalledBody, { status: 200 }),
+        fetch: async () => new Response(stalled.stream, { status: 200 }),
       },
       { timeoutMs: 25 },
     ),
@@ -511,7 +508,22 @@ test('ExaProvider classifies request and body-read timeouts', async () => {
     assert.equal(bodyTimeout.timeoutMs, 25);
     assert.equal(bodyTimeout.retryable, true);
   }
-  assert.equal(streamCancelled, true);
+  assert.equal(stalled.wasCancelled(), true);
+
+  const fractionalResults = await Effect.runPromise(
+    searchEffect(
+      {
+        apiKey: Redacted.make('key-fractional'),
+        query: SAMPLE_QUERY,
+        fetch: async () =>
+          Response.json({
+            results: [{ url: 'https://example.test/ok', title: 'OK', highlights: ['fine'] }],
+          }),
+      },
+      { timeoutMs: 0.5, maxBytes: 0.5 },
+    ),
+  );
+  assert.equal(fractionalResults.length, 1);
 });
 
 test('ExaProvider enforces response byte limits and classifies decode failures', async () => {
@@ -606,7 +618,7 @@ test('ExaProvider enforces response byte limits and classifies decode failures',
 test('ExaProvider preserves AbortSignal cancellation and Effect fiber interruption', async () => {
   const controller = new AbortController();
   let fetchSawAbort = false;
-  const started = Effect.runSync(Deferred.make<void>());
+  const started = Deferred.makeUnsafe<void>();
 
   const abortFiber = Effect.runFork(
     searchEffect({
@@ -638,7 +650,7 @@ test('ExaProvider preserves AbortSignal cancellation and Effect fiber interrupti
   }
 
   let fiberFetchAborted = false;
-  const fiberStarted = Effect.runSync(Deferred.make<void>());
+  const fiberStarted = Deferred.makeUnsafe<void>();
   const interruptibleFiber = Effect.runFork(
     searchEffect({
       apiKey: Redacted.make('key-interrupt'),
@@ -663,7 +675,7 @@ test('ExaProvider preserves AbortSignal cancellation and Effect fiber interrupti
   assert.equal(fiberFetchAborted, true);
 
   const streamController = new AbortController();
-  const streamStarted = Effect.runSync(Deferred.make<void>());
+  const streamStarted = Deferred.makeUnsafe<void>();
   let streamCancelled = false;
   const hangingStream = new ReadableStream<Uint8Array>({
     pull() {
@@ -691,6 +703,125 @@ test('ExaProvider preserves AbortSignal cancellation and Effect fiber interrupti
   assert.equal(Exit.isFailure(streamExit), true);
   if (Exit.isFailure(streamExit)) {
     assert.equal(Cause.hasInterruptsOnly(streamExit.cause), true);
+  }
+});
+
+function createStalledStream(): {
+  readonly stream: ReadableStream<Uint8Array>;
+  readonly wasCancelled: () => boolean;
+} {
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    pull() {
+      return new Promise<void>(() => {});
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  return { stream, wasCancelled: () => cancelled };
+}
+
+test('ExaProvider never hangs on late response or body-read abort and timeout races', async () => {
+  const lateTimeout = createStalledStream();
+  const lateTimeoutExit = await runExit(
+    {
+      apiKey: Redacted.make('key-race-timeout'),
+      query: SAMPLE_QUERY,
+      fetch: async (_input, init) =>
+        new Promise<Response>((resolve) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => resolve(new Response(lateTimeout.stream, { status: 200 })),
+            { once: true },
+          );
+        }),
+    },
+    { timeoutMs: 20 },
+  );
+  const lateTimeoutError = unwrapFailure(lateTimeoutExit);
+  assert.equal(lateTimeoutError instanceof ExaTimeoutError, true);
+  if (lateTimeoutError instanceof ExaTimeoutError) {
+    assert.equal(lateTimeoutError.operation, 'request');
+    assert.equal(lateTimeoutError.timeoutMs, 20);
+  }
+  await Promise.resolve();
+  assert.equal(lateTimeout.wasCancelled(), true);
+
+  const raceController = new AbortController();
+  const lateAbort = createStalledStream();
+  const raceStarted = Deferred.makeUnsafe<void>();
+  const lateAbortFiber = Effect.runFork(
+    searchEffect({
+      apiKey: Redacted.make('key-race-abort'),
+      query: SAMPLE_QUERY,
+      signal: raceController.signal,
+      fetch: async (_input, init) =>
+        new Promise<Response>((resolve) => {
+          Effect.runSync(Deferred.succeed(raceStarted, undefined));
+          init?.signal?.addEventListener(
+            'abort',
+            () => resolve(new Response(lateAbort.stream, { status: 200 })),
+            { once: true },
+          );
+        }),
+    }),
+  );
+  await Effect.runPromise(Deferred.await(raceStarted));
+  raceController.abort(new DOMException('Late abort', 'AbortError'));
+  const lateAbortExit = await Effect.runPromise(Fiber.await(lateAbortFiber));
+  assert.equal(Exit.isFailure(lateAbortExit), true);
+  if (Exit.isFailure(lateAbortExit)) {
+    assert.equal(Cause.hasInterruptsOnly(lateAbortExit.cause), true);
+  }
+  await Promise.resolve();
+  assert.equal(lateAbort.wasCancelled(), true);
+
+  const readerRaceController = new AbortController();
+  const readerRace = createStalledStream();
+  const readerRaceResponse = new Response(readerRace.stream, { status: 200 });
+  const rawBody = readerRaceResponse.body;
+  let bodyReadOnce = false;
+  Object.defineProperty(readerRaceResponse, 'body', {
+    get() {
+      if (bodyReadOnce) {
+        readerRaceController.abort(new DOMException('Reader race', 'AbortError'));
+      }
+      bodyReadOnce = true;
+      return rawBody;
+    },
+  });
+  const readerRaceExit = await runExit({
+    apiKey: Redacted.make('key-reader-race'),
+    query: SAMPLE_QUERY,
+    signal: readerRaceController.signal,
+    fetch: async () => readerRaceResponse,
+  });
+  assert.equal(Exit.isFailure(readerRaceExit), true);
+  if (Exit.isFailure(readerRaceExit)) {
+    assert.equal(Cause.hasInterruptsOnly(readerRaceExit.cause), true);
+  }
+  assert.equal(readerRace.wasCancelled(), true);
+
+  const ignoredSignalController = new AbortController();
+  const ignoredStarted = Deferred.makeUnsafe<void>();
+  const ignoredFiber = Effect.runFork(
+    searchEffect({
+      apiKey: Redacted.make('key-ignored-signal'),
+      query: SAMPLE_QUERY,
+      signal: ignoredSignalController.signal,
+      fetch: async () => {
+        Effect.runSync(Deferred.succeed(ignoredStarted, undefined));
+        return new Promise<Response>(() => {});
+      },
+    }),
+  );
+  await Effect.runPromise(Deferred.await(ignoredStarted));
+  ignoredSignalController.abort(new DOMException('Stop ignored fetch', 'AbortError'));
+  const ignoredExit = await Effect.runPromise(Fiber.await(ignoredFiber));
+  assert.equal(Exit.isFailure(ignoredExit), true);
+  if (Exit.isFailure(ignoredExit)) {
+    assert.equal(Cause.hasInterruptsOnly(ignoredExit.cause), true);
   }
 });
 

@@ -16,52 +16,63 @@ const ExaSearchResponse = Schema.Struct({
   results: Schema.Array(ExaSearchItem),
 });
 
-export class ExaRejectedError extends Schema.TaggedError<ExaRejectedError>()('ExaRejectedError', {
+export class ExaRejectedError extends Schema.TaggedError<
+  ExaRejectedError,
+  { readonly brand: unique symbol }
+>()('ExaRejectedError', {
   reason: Schema.Literals(['empty_key', 'unauthorized', 'forbidden']),
-  status: Schema.optionalKey(Schema.Number),
+  status: Schema.optionalKey(Schema.Finite),
   retryable: Schema.Literal(false),
   message: Schema.String,
 }) {}
 
-export class ExaRateLimitError extends Schema.TaggedError<ExaRateLimitError>()(
-  'ExaRateLimitError',
-  {
-    status: Schema.Literal(429),
-    retryAfterMs: Schema.optionalKey(Schema.Number),
-    retryable: Schema.Literal(true),
-    message: Schema.String,
-  },
-) {}
-
-export class ExaTransportError extends Schema.TaggedError<ExaTransportError>()(
-  'ExaTransportError',
-  {
-    operation: Schema.Literals(['request', 'read_body']),
-    retryable: Schema.Literal(true),
-    message: Schema.String,
-    causeName: Schema.optionalKey(Schema.String),
-  },
-) {}
-
-export class ExaTimeoutError extends Schema.TaggedError<ExaTimeoutError>()('ExaTimeoutError', {
-  operation: Schema.Literals(['request', 'read_body']),
-  timeoutMs: Schema.Number,
+export class ExaRateLimitError extends Schema.TaggedError<
+  ExaRateLimitError,
+  { readonly brand: unique symbol }
+>()('ExaRateLimitError', {
+  status: Schema.Literal(429),
+  retryAfterMs: Schema.optionalKey(Schema.Finite),
   retryable: Schema.Literal(true),
   message: Schema.String,
 }) {}
 
-export class ExaHttpError extends Schema.TaggedError<ExaHttpError>()('ExaHttpError', {
-  status: Schema.Number,
+export class ExaTransportError extends Schema.TaggedError<
+  ExaTransportError,
+  { readonly brand: unique symbol }
+>()('ExaTransportError', {
+  operation: Schema.Literals(['request', 'read_body']),
+  retryable: Schema.Literal(true),
+  message: Schema.String,
+}) {}
+
+export class ExaTimeoutError extends Schema.TaggedError<
+  ExaTimeoutError,
+  { readonly brand: unique symbol }
+>()('ExaTimeoutError', {
+  operation: Schema.Literals(['request', 'read_body']),
+  timeoutMs: Schema.Finite,
+  retryable: Schema.Literal(true),
+  message: Schema.String,
+}) {}
+
+export class ExaHttpError extends Schema.TaggedError<
+  ExaHttpError,
+  { readonly brand: unique symbol }
+>()('ExaHttpError', {
+  status: Schema.Finite,
   retryable: Schema.Boolean,
   message: Schema.String,
 }) {}
 
-export class ExaDecodeError extends Schema.TaggedError<ExaDecodeError>()('ExaDecodeError', {
+export class ExaDecodeError extends Schema.TaggedError<
+  ExaDecodeError,
+  { readonly brand: unique symbol }
+>()('ExaDecodeError', {
   reason: Schema.Literals(['empty_body', 'response_too_large', 'invalid_json', 'invalid_payload']),
   retryable: Schema.Boolean,
   message: Schema.String,
-  maxBytes: Schema.optionalKey(Schema.Number),
-  receivedBytes: Schema.optionalKey(Schema.Number),
+  maxBytes: Schema.optionalKey(Schema.Finite),
+  receivedBytes: Schema.optionalKey(Schema.Finite),
 }) {}
 
 export type ExaProviderError =
@@ -145,7 +156,6 @@ function failHttpOutcome(failure: ExaHttpFailure): Effect.Effect<never, ExaProvi
             item.operation === 'request'
               ? 'Could not reach Exa search.'
               : 'Failed while reading Exa search response.',
-          ...(item.causeName !== undefined ? { causeName: item.causeName } : {}),
         }),
       ),
     ),

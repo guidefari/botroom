@@ -43,11 +43,7 @@ export type ExaHttpFailure =
     }
   | { readonly kind: 'rate_limit'; readonly status: 429; readonly retryAfterMs?: number }
   | { readonly kind: 'timeout'; readonly operation: ExaHttpOperation; readonly timeoutMs: number }
-  | {
-      readonly kind: 'transport';
-      readonly operation: ExaHttpOperation;
-      readonly causeName?: string;
-    }
+  | { readonly kind: 'transport'; readonly operation: ExaHttpOperation }
   | { readonly kind: 'http'; readonly status: number; readonly retryable: boolean }
   | {
       readonly kind: 'decode';
@@ -91,8 +87,9 @@ function startDateForFreshness(freshness: string | null, nowMs: number): string 
 }
 
 function resolvePositiveLimit(value: number | undefined, fallback: number, max: number): number {
-  if (value === undefined || !Number.isFinite(value) || value <= 0) return fallback;
-  return Math.min(Math.floor(value), max);
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  const whole = Math.floor(value);
+  return whole < 1 ? fallback : Math.min(whole, max);
 }
 
 function parseRetryAfterMs(header: string | null, nowMs: number): number | undefined {
@@ -126,28 +123,55 @@ function isTimeoutCause(cause: unknown): boolean {
   );
 }
 
-function safeErrorName(cause: unknown, secret: string): string | undefined {
-  if (!(cause instanceof Error)) return undefined;
-  const name = cause.name.trim();
-  if (!name || name.length > 64) return undefined;
-  return secret.length > 0 && name.includes(secret) ? undefined : name;
-}
-
 function classifyCaught(
   cause: unknown,
   operation: ExaHttpOperation,
   signal: AbortSignal | undefined,
   timedOut: boolean,
   timeoutMs: number,
-  secret: string,
 ): ExaHttpOutcome {
   if (signal?.aborted) return fail({ kind: 'aborted' });
   if (timedOut || isTimeoutCause(cause)) return fail({ kind: 'timeout', operation, timeoutMs });
-  const causeName = safeErrorName(cause, secret);
-  return fail({
-    kind: 'transport',
-    operation,
-    ...(causeName !== undefined ? { causeName } : {}),
+  return fail({ kind: 'transport', operation });
+}
+
+function raceWithSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  onLateResolve?: (value: T) => void,
+): Promise<T> {
+  if (signal.aborted) {
+    void promise.then(
+      (value) => onLateResolve?.(value),
+      () => {},
+    );
+    return Promise.reject(signal.reason);
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      reject(signal.reason);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    void promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        if (settled) {
+          onLateResolve?.(value);
+          return;
+        }
+        settled = true;
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        if (settled) return;
+        settled = true;
+        reject(error);
+      },
+    );
   });
 }
 
@@ -217,7 +241,6 @@ async function readBoundedJson(
   hasTimedOut: () => boolean,
   timeoutMs: number,
   maxBytes: number,
-  secret: string,
 ): Promise<ExaHttpOutcome> {
   if (!response.body) return fail({ kind: 'decode', reason: 'empty_body' });
   const declaredBytes = parseContentLength(response.headers.get('content-length'));
@@ -232,15 +255,17 @@ async function readBoundedJson(
   }
 
   const reader = response.body.getReader();
-  const onAbort = () => {
-    void reader.cancel().catch(() => {});
-  };
-  requestSignal.addEventListener('abort', onAbort, { once: true });
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
+    if (requestSignal.aborted) {
+      await reader.cancel().catch(() => {});
+      return callerSignal?.aborted
+        ? fail({ kind: 'aborted' })
+        : fail({ kind: 'timeout', operation: 'read_body', timeoutMs });
+    }
     for (;;) {
-      const step = await reader.read();
+      const step = await raceWithSignal(reader.read(), requestSignal);
       if (step.done) break;
       total += step.value.byteLength;
       if (total > maxBytes) {
@@ -255,9 +280,9 @@ async function readBoundedJson(
       chunks.push(step.value);
     }
   } catch (cause: unknown) {
-    return classifyCaught(cause, 'read_body', callerSignal, hasTimedOut(), timeoutMs, secret);
+    if (requestSignal.aborted) await reader.cancel().catch(() => {});
+    return classifyCaught(cause, 'read_body', callerSignal, hasTimedOut(), timeoutMs);
   } finally {
-    requestSignal.removeEventListener('abort', onAbort);
     reader.releaseLock();
   }
 
@@ -326,24 +351,38 @@ class ExaTransport {
     try {
       let response: Response;
       try {
-        response = await this.#fetch(`${this.#base}/search`, {
-          method: 'POST',
-          redirect: 'manual',
-          headers: {
-            'x-api-key': trimmedKey,
-            'content-type': 'application/json',
-            'user-agent': 'botroom/1.0',
+        response = await raceWithSignal(
+          (async () => {
+            let response: Response;
+            response = await this.#fetch(`${this.#base}/search`, {
+              method: 'POST',
+              redirect: 'manual',
+              headers: {
+                'x-api-key': trimmedKey,
+                'content-type': 'application/json',
+                'user-agent': 'botroom/1.0',
+              },
+              body: JSON.stringify(body),
+              signal: requestSignal,
+            });
+            return response;
+          })(),
+          requestSignal,
+          (late) => {
+            void late.body?.cancel().catch(() => {});
           },
-          body: JSON.stringify(body),
-          signal: requestSignal,
-        });
+        );
       } catch (cause: unknown) {
-        return classifyCaught(cause, 'request', signal, timedOut, this.#timeoutMs, trimmedKey);
+        return classifyCaught(cause, 'request', signal, timedOut, this.#timeoutMs);
       }
 
       if (signal?.aborted) {
         await response.body?.cancel().catch(() => {});
         return fail({ kind: 'aborted' });
+      }
+      if (timedOut) {
+        await response.body?.cancel().catch(() => {});
+        return fail({ kind: 'timeout', operation: 'request', timeoutMs: this.#timeoutMs });
       }
       if (response.status === 401 || response.status === 403) {
         await response.body?.cancel().catch(() => {});
@@ -378,7 +417,6 @@ class ExaTransport {
         () => timedOut,
         this.#timeoutMs,
         this.#maxBytes,
-        trimmedKey,
       );
     } finally {
       clearTimeout(timer);
