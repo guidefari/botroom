@@ -17,6 +17,7 @@ import { Credentials, viaMeta, type AccountCredential, type ProviderKeys } from 
 import { DEFAULT_SEARCH_PROVIDER, searchProvider, type SearchProvider } from './search-registry.ts';
 import { fenceSafe } from '../trust/index.ts';
 import { WebSearchError, searchSettings, saveSearchKey } from './web-search-settings.ts';
+import { executeTavilySearch } from './tavily-search.ts';
 import { searchTreg, TREG } from './treg.ts';
 import { Lru, bounded } from './web-search-cache.ts';
 import {
@@ -84,7 +85,6 @@ const CACHE_ENTRIES = 200;
 const TIMEOUT_MS = 10_000;
 const NO_SEARCH_GUIDANCE =
   'Check relevant saved evidence or known primary pages with web_read. Use your own browser to visit public HTTPS sites directly. Respect the same spending limits on every route. If current facts remain unverified, say so.';
-const discard = (response: Response) => response.body?.cancel().catch(() => {});
 
 export class WebSearch {
   declare keys: SearchKeys;
@@ -380,68 +380,24 @@ export class WebSearch {
   async call(
     spec: SearchProvider,
     key: string,
-    { query, freshness, site, maxResults }: CheckedQuery,
+    checked: CheckedQuery,
     hold: SpendHoldHandle,
     signal?: AbortSignal,
   ): Promise<MeteredProviderCallOutcome> {
-    const body = {
-      query,
-      search_depth: 'basic',
-      max_results: maxResults,
-      include_answer: false,
-      include_raw_content: false,
-      include_images: false,
-      include_published_date: true,
-      ...(freshness ? { time_range: freshness } : {}),
-      ...(site ? { include_domains: [site] } : {}),
-    };
-    const providerError = (message: string, retryable = true): MeteredProviderCallOutcome => ({
-      error: { status: 'provider_error', retryable, tried: [spec.id], message },
+    return executeTavilySearch({
+      spec,
+      key,
+      checked,
+      timeoutMs: this.timeoutMs,
+      signal,
+      send: async (init) => {
+        let response: Response;
+        response = await hold.fetch(this.fetchImpl)(`${this.base(spec)}/search`, {
+          ...init,
+        });
+        return response;
+      },
     });
-    const timeout = AbortSignal.timeout(this.timeoutMs);
-    let response: Response;
-    try {
-      response = await hold.fetch(this.fetchImpl)(`${this.base(spec)}/search`, {
-        method: 'POST',
-        redirect: 'manual',
-        headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
-      });
-    } catch (error) {
-      signal?.throwIfAborted();
-      return providerError(
-        error instanceof Error && error.name === 'TimeoutError'
-          ? `${spec.label} didn’t answer within ${Math.round(this.timeoutMs / 1000)} s.`
-          : `Couldn’t reach ${spec.label}.`,
-      );
-    }
-    if (!response.ok) {
-      await discard(response);
-      if (response.status === 401 || response.status === 403)
-        return {
-          error: {
-            status: 'no_key',
-            reason: 'rejected',
-            message: `${spec.label} didn’t accept the saved key. The person can replace it in Settings → Tools → Web search.`,
-          },
-        };
-      if (response.status === 432 || response.status === 433)
-        return providerError(
-          `The ${spec.label} account’s search allowance is used up for now.`,
-          false,
-        );
-      if (response.status === 429)
-        return providerError(`${spec.label} is rate limiting searches. Try again shortly.`);
-      return providerError(`${spec.label} answered with an error (${response.status}).`);
-    }
-    try {
-      const json: { results?: unknown } | null | undefined = await response.json();
-      return { results: Array.isArray(json?.results) ? json.results : [] };
-    } catch {
-      signal?.throwIfAborted();
-      return providerError(`${spec.label} sent an answer Botroom couldn’t read.`);
-    }
   }
 
   listResults(raw: ProviderResult[], scope: string | null, max: number): SearchResult[] {
