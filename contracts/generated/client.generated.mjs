@@ -35,7 +35,7 @@ export { parseLibraryList, parseLibrarySaved, parseLibraryRemoved, parseLibraryD
 export { parseConnection } from '../schemas/connection.ts';
 export { parseDoctor, parseDoctorCase, parseDoctorRan, parseDoctorSettingsSaved, parseDoctorSkipped } from '../schemas/doctor.ts';
 export { parseConnectorDismissed, parseConnectorRechecked } from '../schemas/connector-checks.ts';
-export { parseWebSearch } from '../schemas/web-search.ts';
+export { CORRUPT_SEARCH_PREFERENCE_CODE, parseWebSearch } from '../schemas/web-search.ts';
 export { parseManagedConnections, parseManagedConnectionReceipt } from '../schemas/managed-connectors.ts';
 export { parseMcpServers, parseMcpServerReceipt } from '../schemas/mcp-connectors.ts';
 export { parseHomeAssistant } from '../schemas/home-assistant.ts';

@@ -1,3 +1,4 @@
+import { CORRUPT_SEARCH_PREFERENCE_CODE } from '../../../../contracts/generated/client.generated.mjs';
 import type {
   SearchProviderId,
   SearchRoutingPreference,
@@ -5,6 +6,7 @@ import type {
 } from '../../../../contracts/generated/api-types.generated.ts';
 import type { Tone } from '@/forms';
 
+export { CORRUPT_SEARCH_PREFERENCE_CODE };
 export type { SearchProviderId, SearchRoutingPreference, SearchStrategy };
 
 export type SearchRoutingValue = {

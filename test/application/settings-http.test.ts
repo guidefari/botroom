@@ -11,7 +11,11 @@ import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { createAccess } from '../../server/access/index.ts';
 import { createRuntime } from '../../server/runtime/compose.ts';
 import { createHttpServer } from '../../server/entry/http-server.ts';
-import { parseHomeAssistant, parseWebSearch } from '../../contracts/generated/client.generated.mjs';
+import {
+  CORRUPT_SEARCH_PREFERENCE_CODE,
+  parseHomeAssistant,
+  parseWebSearch,
+} from '../../contracts/generated/client.generated.mjs';
 
 import { fixture, bounded, receipt } from '../support/paid-spend-fixture.ts';
 import { DG_A, GROQ_A, WEBM } from '../support/voice-fixture.ts';
@@ -789,6 +793,19 @@ test('web search routing enforces session auth, isolates accounts, validates inp
     order: ['tavily', 'exa'],
   });
 
+  let keyChecks = 0;
+  h.runtime.webSearch.fetchImpl = async () => {
+    keyChecks++;
+    return Response.json({ org_id: 1 });
+  };
+  const tregKey = 'treg_' + randomUUID();
+  const savedTreg = await h.call('/api/v1/web-search/key', {
+    auth: h.owner,
+    json: { provider: 'treg', key: tregKey },
+  });
+  assert.equal(savedTreg.status, 200);
+  assert.equal(keyChecks, 1);
+
   h.runtime.store.db
     .prepare(
       "INSERT INTO search_routing_preferences(account, strategy, provider_order, updated) VALUES('owner', 'priority', 'not-json-CORRUPT_SENTINEL', 1)",
@@ -797,8 +814,35 @@ test('web search routing enforces session auth, isolates accounts, validates inp
   const corruptRead = await h.call(readPath, { auth: h.owner });
   assert.equal(corruptRead.status, 503, JSON.stringify(corruptRead.body));
   assert.equal(corruptRead.body.error.code, 'unavailable');
-  assert.equal(corruptRead.body.error.reason, 'corrupt_search_preference');
+  assert.equal(corruptRead.body.error.reason, CORRUPT_SEARCH_PREFERENCE_CODE);
+  assert.equal(corruptRead.body.error.outcome, 'not_accepted');
+  assert.equal(corruptRead.body.error.retryable, false);
   assert.doesNotMatch(JSON.stringify(corruptRead.body), /CORRUPT_SENTINEL/);
+
+  const corruptKeySave = await h.call('/api/v1/web-search/key', {
+    auth: h.owner,
+    json: { provider: 'treg', key: 'treg_' + randomUUID() },
+  });
+  assert.equal(corruptKeySave.status, 503);
+  assert.equal(corruptKeySave.body.error.reason, CORRUPT_SEARCH_PREFERENCE_CODE);
+  assert.equal(keyChecks, 1);
+
+  const corruptTregToggle = await h.call('/api/v1/web-search/key', {
+    auth: h.owner,
+    json: { provider: 'treg', enabled: false },
+  });
+  assert.equal(corruptTregToggle.status, 503);
+  assert.equal(corruptTregToggle.body.error.reason, CORRUPT_SEARCH_PREFERENCE_CODE);
+  assert.equal(h.runtime.webSearch.tregEnabled('owner'), true);
+
+  const corruptKeyRemove = await h.call('/api/v1/web-search/key/remove', {
+    auth: h.owner,
+    json: { provider: 'treg' },
+  });
+  assert.equal(corruptKeyRemove.status, 503);
+  assert.equal(corruptKeyRemove.body.error.reason, CORRUPT_SEARCH_PREFERENCE_CODE);
+  assert.ok(h.runtime.webSearch.keys.keyId('owner', 'treg'));
+
   assert.deepEqual(parseWebSearch((await h.call(readPath, { auth: h.naledi })).body.data).routing, {
     strategy: 'blend',
     order: ['tavily', 'exa'],
@@ -806,6 +850,10 @@ test('web search routing enforces session auth, isolates accounts, validates inp
 
   const recovered = await h.call(routingPath, { auth: h.owner, json: { routing: null } });
   assert.equal(recovered.status, 200, JSON.stringify(recovered.body));
-  assert.equal(parseWebSearch(recovered.body.data).routing, null);
+  const recoveredView = parseWebSearch(recovered.body.data);
+  assert.equal(recoveredView.routing, null);
+  assert.equal(recoveredView.treg?.connected, true);
+  assert.equal(recoveredView.treg?.enabled, true);
+  assert.equal(recoveredView.treg?.last4, tregKey.slice(-4));
   assert.equal(parseWebSearch((await h.call(readPath, { auth: h.owner })).body.data).routing, null);
 });

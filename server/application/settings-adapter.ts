@@ -88,9 +88,8 @@ export function createSettingsApplications({
     chatId ? { chatId, botId: runtime.store.chat(chatId).botId } : {};
   if (runtime.store?.db) ensureSearchPreferencesTable(runtime.store.db);
   const searchView = (
-    account: string,
-    view = feature('webSearch').view(account),
-    routing = readSearchPreference(runtime.store.db, account),
+    view: ReturnType<WebSearch['view']>,
+    routing: ReturnType<typeof readSearchPreference>,
   ) => ({ ...view, routing });
 
   return createSettingsApplication({
@@ -228,23 +227,31 @@ export function createSettingsApplications({
         signal,
         ...speechScope(chatId),
       }),
-    webSearch: (principal) => searchView(principal.account),
+    webSearch: (principal) => {
+      const search = feature('webSearch');
+      const routing = readSearchPreference(runtime.store.db, principal.account);
+      return searchView(search.view(principal.account), routing);
+    },
     setSearchKey: async (principal, change) => {
       const search = feature('webSearch');
+      const routing = readSearchPreference(runtime.store.db, principal.account);
       if ('key' in change)
         return searchView(
-          principal.account,
           await search.addKey(principal.account, change.provider, change.key),
+          routing,
         );
       search.setTregEnabled(principal.account, change.enabled);
-      return searchView(principal.account);
+      return searchView(search.view(principal.account), routing);
     },
-    removeSearchKey: (principal, provider) =>
-      searchView(principal.account, feature('webSearch').removeKey(principal.account, provider)),
+    removeSearchKey: (principal, provider) => {
+      const search = feature('webSearch');
+      const routing = readSearchPreference(runtime.store.db, principal.account);
+      return searchView(search.removeKey(principal.account, provider), routing);
+    },
     setSearchRouting: (principal, change) => {
       const search = feature('webSearch');
       const routing = writeSearchPreference(runtime.store.db, principal.account, change.routing);
-      return searchView(principal.account, search.view(principal.account), routing);
+      return searchView(search.view(principal.account), routing);
     },
     managedConnections: (principal) => feature('appConnections').view(principal.account),
     changeManagedConnection: (principal, input) =>

@@ -5,6 +5,7 @@ import type { WebSearch as WebSearchValue } from '../generated/api-types.generat
 export const SearchProviderId = z.enum(['tavily', 'exa']);
 export const SearchStrategy = z.enum(['priority', 'blend']);
 export const SearchKeyVerification = z.enum(['remote', 'first_use']);
+export const CORRUPT_SEARCH_PREFERENCE_CODE = 'corrupt_search_preference' as const;
 
 type SearchProviderIdValue = z.infer<typeof SearchProviderId>;
 type SearchProviderOrderValue =

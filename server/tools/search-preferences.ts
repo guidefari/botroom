@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import {
+  CORRUPT_SEARCH_PREFERENCE_CODE,
   SearchRoutingPreference,
   z,
   type SearchRoutingPreferenceValue,
@@ -22,7 +23,10 @@ export class SearchPreferenceError extends Error {
   readonly code: string;
   constructor(
     message: string,
-    { status = 503, code = 'corrupt_search_preference' }: { status?: number; code?: string } = {},
+    {
+      status = 503,
+      code = CORRUPT_SEARCH_PREFERENCE_CODE,
+    }: { status?: number; code?: string } = {},
   ) {
     super(message);
     this.status = status;

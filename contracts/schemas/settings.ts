@@ -31,6 +31,7 @@ export {
 export { McpServers, McpServerChange, McpServerReceipt } from './mcp-connectors.ts';
 export { Connection } from './connection.ts';
 export {
+  CORRUPT_SEARCH_PREFERENCE_CODE,
   SearchKeyVerification,
   SearchProviderId,
   SearchRoutingPreference,
