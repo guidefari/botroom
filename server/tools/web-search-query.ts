@@ -65,6 +65,19 @@ export function dedupeUrlKey(value: string) {
   url.hostname = url.hostname.replace(/^www\./, '');
   return url.toString();
 }
+export function interleaveProviderBatches(
+  batches: readonly (readonly ProviderResult[])[],
+): ProviderResult[] {
+  const merged: ProviderResult[] = [];
+  const total = batches.reduce((max, batch) => Math.max(max, batch.length), 0);
+  for (let i = 0; i < total; i++) {
+    for (const batch of batches) {
+      const item = batch[i];
+      if (item !== undefined) merged.push(item);
+    }
+  }
+  return merged;
+}
 const attribute = (value: string) =>
   value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 

@@ -1,5 +1,10 @@
 import { WebSearch } from './web-search.ts';
-import { LIMITS, UNTRUSTED_NOTE, checkArgs } from './web-search-query.ts';
+import {
+  LIMITS,
+  UNTRUSTED_NOTE,
+  checkArgs,
+  interleaveProviderBatches,
+} from './web-search-query.ts';
 import type {
   ProviderResult,
   SearchOutcome,
@@ -29,13 +34,7 @@ function interleaveProviderResults(
     published_date: item.published,
     content: item.snippet,
   }));
-  const merged: ProviderResult[] = [];
-  const total = Math.max(primaryAsRaw.length, secondary.length);
-  for (let i = 0; i < total; i++) {
-    if (i < primaryAsRaw.length) merged.push(primaryAsRaw[i]!);
-    if (i < secondary.length) merged.push(secondary[i]!);
-  }
-  return merged;
+  return interleaveProviderBatches([primaryAsRaw, secondary]);
 }
 
 export class HomeBackedSearch extends WebSearch {
