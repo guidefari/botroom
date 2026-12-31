@@ -11,6 +11,16 @@ import {
 import type { DocumentLink, OutsideService } from './outside-services-catalog.ts';
 
 type Connected = { connected: boolean };
+type WebSearchView = {
+  readonly connected?: boolean;
+  readonly readable?: boolean | null;
+  readonly usingHouseholdKey?: boolean;
+  readonly exa?: {
+    readonly connected?: boolean;
+    readonly readable?: boolean | null;
+    readonly hostConfigured?: boolean;
+  } | null;
+};
 export type ServicesRuntime = {
   subscriptions: { status(account: string): Connected & { usingHouseholdSignIn?: boolean } };
   openrouter: {
@@ -24,7 +34,11 @@ export type ServicesRuntime = {
       credential: string | undefined,
     ): Connected & { usingHouseholdKey?: boolean };
   };
-  webSearch: { hasKey(account: string): boolean; tregEnabled?(account: string): boolean };
+  webSearch: {
+    hasKey(account: string): boolean;
+    tregEnabled?(account: string): boolean;
+    view?(account: string): WebSearchView | null | undefined;
+  };
   credentials: { shared(name: string): boolean; owner: string };
   vault?: SecretRows | null;
   appConnections: { view(account: string): { apps: { connections: unknown[] }[] } };
@@ -77,8 +91,15 @@ function isOn(runtime: ServicesRuntime, account: string, service: OutsideService
     }
     case 'treg':
       return runtime.webSearch.tregEnabled?.(account) ?? false;
-    case 'tavily':
+    case 'tavily': {
+      const view = runtime.webSearch.view?.(account);
+      if (view?.connected !== undefined || view?.usingHouseholdKey !== undefined) {
+        return (
+          (view.connected === true && view.readable !== false) || view.usingHouseholdKey === true
+        );
+      }
       return runtime.webSearch.hasKey(account);
+    }
     case 'firecrawl': {
       const { credentials, vault } = runtime;
       return (
@@ -207,6 +228,11 @@ function stateOf(
       ? 'ready'
       : 'off';
   try {
+    if (service.state === 'exa') {
+      const exa = runtime.webSearch.view?.(account)?.exa;
+      if (exa?.connected === true && exa.readable !== false) return 'on';
+      return exa?.hostConfigured === true ? 'host' : 'off';
+    }
     return isOn(runtime, account, service) ? 'on' : 'off';
   } catch {
     return 'unknown';

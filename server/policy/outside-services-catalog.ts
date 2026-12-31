@@ -1,4 +1,4 @@
-import { searchProvider } from '../tools/index.ts';
+import { EXA_API_BASE, EXA_SEARCH, searchProvider } from '../tools/index.ts';
 import { FX_PROVIDERS } from '../spend/index.ts';
 import { COMPOSIO_HOST } from '../connectors/index.ts';
 import { VOICE_OUTSIDE_SERVICES } from './outside-services-voice.ts';
@@ -155,14 +155,33 @@ export const SERVICES: readonly OutsideService[] = Object.freeze([
     name: 'Tavily',
     state: 'tavily',
     accounts: 'everyone',
-    purpose: 'Searches the web for bots.',
-    receives: 'The search words a bot writes.',
-    hosts: [hostOf(searchProvider('tavily')!.base)],
+    purpose:
+      'Searches the web for bots using your account key or the workspace owner’s shared key, alone, as fallback, or blended with Exa.',
+    receives:
+      'The search words a bot writes (and any site or date filter) when Tavily is used for a search. Configuring a key does not send queries until a search runs on Tavily. Tavily lists 1,000 free searches a month, then $8 per 1,000 basic searches.',
+    hosts: [hostOf(searchProvider('tavily')?.base ?? 'https://api.tavily.com')],
     dpa: noLink(
       'No public document found. Ask through the trust centre.',
       'https://trust.tavily.com',
     ),
     privacy: link('https://www.tavily.com/privacy'),
+  },
+  {
+    id: EXA_SEARCH,
+    group: 'search',
+    name: 'Exa',
+    state: 'exa',
+    accounts: 'everyone',
+    purpose:
+      'Searches the web for bots when configured on your account or the server host, either as fallback or blended alongside Tavily.',
+    receives:
+      'The search words a bot writes (and any site or date filter) when Exa is used for a search. Configuring Exa does not send queries until a search runs on Exa. Account keys stay per-account and are not shared across household members. Exa lists $10 in free monthly credits on Starter and $7 per 1,000 Auto searches (blending charges each uncached provider used). On Starter and Developer plans, Exa may use query data to improve and train its models. Zero Data Retention requires Growth or Enterprise.',
+    hosts: [hostOf(EXA_API_BASE)],
+    dpa: noLink(
+      'Available on Growth and Enterprise plans with Zero Data Retention. Ask through the trust centre.',
+      'https://trust.exa.ai',
+    ),
+    privacy: link('https://exa.ai/privacy-policy'),
   },
   {
     id: 'firecrawl',
