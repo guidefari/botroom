@@ -1,20 +1,23 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { PersonalSpendHolds, UNKNOWN_SPEND } from '../spend/index.ts';
-import type {
-  CostBudgets,
-  CostEventInput,
-  Costs,
-  Micros,
-  SpendHoldHandle,
+import {
+  OverallLimitError,
+  PersonalSpendHolds,
+  UNKNOWN_SPEND,
+  budgetState,
+  type CostBudgets,
+  type CostEventInput,
+  type CostMeta,
+  type CostQuantity,
+  type Costs,
+  type Micros,
+  type SpendHoldHandle,
 } from '../spend/index.ts';
 import { HOUSEHOLD_OWNER } from '../access/index.ts';
-import { Credentials, viaMeta } from '../vault/index.ts';
-import type { AccountCredential, ProviderKeys } from '../vault/index.ts';
-import { budgetState, OverallLimitError } from '../spend/index.ts';
-import { DEFAULT_SEARCH_PROVIDER, searchProvider } from './search-registry.ts';
-import type { SearchProvider } from './search-registry.ts';
+import { Credentials, viaMeta, type AccountCredential, type ProviderKeys } from '../vault/index.ts';
+import { DEFAULT_SEARCH_PROVIDER, searchProvider, type SearchProvider } from './search-registry.ts';
 import { fenceSafe } from '../trust/index.ts';
 import { WebSearchError, searchSettings, saveSearchKey } from './web-search-settings.ts';
+import { executeTavilySearch } from './tavily-search.ts';
 import { searchTreg, TREG } from './treg.ts';
 import { Lru, bounded } from './web-search-cache.ts';
 import {
@@ -23,65 +26,73 @@ import {
   checkArgs,
   normaliseUrl,
   dedupeUrlKey,
-} from './web-search-query.ts';
-import type {
-  CheckedQuery,
-  ProviderResult,
-  SearchOutcome,
-  SearchResult,
-  SearchScope,
-  WebSearchInput,
+  type CheckedQuery,
+  type ProviderResult,
+  type SearchOutcome,
+  type SearchResult,
+  type SearchScope,
+  type WebSearchInput,
 } from './web-search-query.ts';
 
 export { LIMITS, UNTRUSTED_NOTE, checkArgs, formatResult } from './web-search-query.ts';
 export type { WebSearchInput, SearchResult, SearchOutcome } from './web-search-query.ts';
+export { WebSearchError } from './web-search-settings.ts';
 
-type Fetch = typeof globalThis.fetch;
-type CallError = {
-  status: string;
-  reason?: string;
-  retryable?: boolean;
-  tried?: string[];
-  message: string;
+export type MeteredProviderSpec = {
+  readonly id: string;
+  readonly label: string;
+  readonly microsPerQuery: Micros;
+  readonly missingKeyMessage?: string;
+  readonly costQuantity?: CostQuantity;
+  readonly costMeta?: CostMeta;
 };
-type CallOutcome =
-  | { error: CallError; results?: undefined }
-  | { results: ProviderResult[]; error?: undefined };
-type SearchCost = Omit<CostEventInput, 'source' | 'currency' | 'meta'> & {
-  meta: { depth: string; via?: string };
+export type MeteredProviderError = {
+  readonly status: 'no_key' | 'provider_error';
+  readonly reason?: string;
+  readonly retryable?: boolean;
+  readonly tried?: string[];
+  readonly message: string;
 };
+export type MeteredProviderCallOutcome =
+  | { readonly error: MeteredProviderError; readonly results?: undefined }
+  | { readonly results: ProviderResult[]; readonly error?: undefined };
+export type MeteredProviderOutcome =
+  | { readonly status: 'ok'; readonly results: ProviderResult[]; readonly cached: boolean }
+  | { readonly status: 'over_cap'; readonly reason: 'budget' | 'overall'; readonly message: string }
+  | MeteredProviderError;
 type SearchKeys = Pick<
   ProviderKeys,
   'available' | 'status' | 'set' | 'remove' | 'keyId' | 'get'
 > & { db: DatabaseSync };
 type SearchCredentials = Pick<Credentials, 'forAccount' | 'shared' | 'owner'>;
+type SearchCosts = Pick<Costs, 'summary' | 'viaOwnerTotal' | 'record'>;
+type SearchBudgets = Pick<CostBudgets, 'track' | 'cap' | 'assertOverall' | 'unknownHolds'>;
 type WebSearchOptions = {
   keys: SearchKeys;
   credentials?: SearchCredentials;
-  costs?: Pick<Costs, 'summary' | 'viaOwnerTotal' | 'record'> | null;
-  budgets?: Pick<CostBudgets, 'track' | 'cap' | 'assertOverall' | 'unknownHolds'> | null;
+  costs?: SearchCosts | null;
+  budgets?: SearchBudgets | null;
   periodStart?: () => number;
-  fetch?: Fetch;
+  fetch?: typeof globalThis.fetch;
   now?: () => number;
   endpoints?: Record<string, string>;
   timeoutMs?: number;
   report?: (message: string) => void;
 };
 
-const CACHE_MS = 10 * 60_000,
-  CACHE_ENTRIES = 200,
-  TIMEOUT_MS = 10_000;
-
-export { WebSearchError } from './web-search-settings.ts';
-const discard = (response: Response) => response.body?.cancel().catch(() => {});
+const CACHE_MS = 600_000;
+const CACHE_ENTRIES = 200;
+const TIMEOUT_MS = 10_000;
+const NO_SEARCH_GUIDANCE =
+  'Check relevant saved evidence or known primary pages with web_read. Use your own browser to visit public HTTPS sites directly. Respect the same spending limits on every route. If current facts remain unverified, say so.';
 
 export class WebSearch {
   declare keys: SearchKeys;
   declare credentials: SearchCredentials;
-  declare costs: Pick<Costs, 'summary' | 'viaOwnerTotal' | 'record'> | null;
-  declare budgets: Pick<CostBudgets, 'track' | 'cap' | 'assertOverall' | 'unknownHolds'> | null;
+  declare costs: SearchCosts | null;
+  declare budgets: SearchBudgets | null;
   declare periodStart: () => number;
-  declare fetchImpl: Fetch;
+  declare fetchImpl: typeof globalThis.fetch;
   declare now: () => number;
   declare endpoints: Record<string, string>;
   declare timeoutMs: number;
@@ -91,20 +102,18 @@ export class WebSearch {
   declare holds: PersonalSpendHolds;
   declare reserved: Map<string, Micros>;
 
-  constructor(
-    {
-      keys,
-      credentials = new Credentials({ db: keys.db, keys }),
-      costs = null,
-      budgets = null,
-      periodStart = () => 0,
-      fetch: fetchImpl = (...args) => globalThis.fetch(...args),
-      now = Date.now,
-      endpoints = {},
-      timeoutMs = TIMEOUT_MS,
-      report = () => {},
-    }: WebSearchOptions = {} as WebSearchOptions,
-  ) {
+  constructor({
+    keys,
+    credentials = new Credentials({ db: keys.db, keys }),
+    costs = null,
+    budgets = null,
+    periodStart = () => 0,
+    fetch: fetchImpl = (...args) => globalThis.fetch(...args),
+    now = Date.now,
+    endpoints = {},
+    timeoutMs = TIMEOUT_MS,
+    report = () => {},
+  }: WebSearchOptions) {
     Object.assign(this, {
       keys,
       credentials,
@@ -182,14 +191,15 @@ export class WebSearch {
       : 0;
     return { capMicros, spentMicros, state: budgetState(spentMicros, capMicros) };
   }
-  reserve(account: string, micros: Micros) {
-    return this.reserveFor(account, null, micros);
+  reserve(account: string, micros: Micros, resource: string = DEFAULT_SEARCH_PROVIDER) {
+    return this.reserveFor(account, null, micros, resource);
   }
 
   reserveFor(
     account: string,
     via: AccountCredential['owner'] | null,
     micros: Micros,
+    resource: string = DEFAULT_SEARCH_PROVIDER,
   ): SpendHoldHandle | null {
     const holder = via === HOUSEHOLD_OWNER ? this.credentials.owner : account;
     for (const who of new Set([account, holder])) {
@@ -198,28 +208,110 @@ export class WebSearch {
         return null;
       this.budgets?.assertOverall(who, micros);
     }
-    return this.holds.reserve({
-      account,
-      holder,
-      amountMicros: micros,
-      resource: DEFAULT_SEARCH_PROVIDER,
-    });
+    return this.holds.reserve({ account, holder, amountMicros: micros, resource });
+  }
+
+  async queryProvider(
+    account: string,
+    provider: MeteredProviderSpec,
+    checked: CheckedQuery,
+    execute: (key: string, hold: SpendHoldHandle) => Promise<MeteredProviderCallOutcome>,
+    { runId = null, botId = null, chatId = null, signal }: SearchScope = {},
+  ): Promise<MeteredProviderOutcome> {
+    signal?.throwIfAborted();
+    const { credential, owner: via } = this.credentials.forAccount(account, provider.id);
+    let key: string | null | undefined;
+    try {
+      key = credential?.get() ?? null;
+    } catch {}
+    if (key === undefined)
+      return {
+        status: 'no_key',
+        reason: 'unreadable',
+        message: `The saved ${provider.label} key can’t be read. The person can remove it and add it again in Settings → Tools → Web search.`,
+      };
+    if (!credential || !key)
+      return {
+        status: 'no_key',
+        message:
+          provider.missingKeyMessage ??
+          `Web search isn’t set up. The person can add a ${provider.label} key in Settings → Tools → Web search. ${NO_SEARCH_GUIDANCE}`,
+      };
+
+    signal?.throwIfAborted();
+    const cacheKey = `${account}\0${provider.id}\0${credential.keyId}\0${JSON.stringify([checked.query.toLowerCase(), checked.freshness, checked.site, checked.maxResults])}`;
+    const cached = this.cache.get(cacheKey);
+    if (cached) return { status: 'ok', results: cached, cached: true };
+    const shared = via === HOUSEHOLD_OWNER;
+    const holder = shared ? this.credentials.owner : account;
+    let hold: SpendHoldHandle | null;
+    try {
+      hold = this.reserveFor(account, via, provider.microsPerQuery, provider.id);
+    } catch (error) {
+      if (!(error instanceof OverallLimitError)) throw error;
+      const budgets = this.budgets;
+      const unknown =
+        shared && budgets !== null && [account, holder].some((w) => budgets.unknownHolds(w).length);
+      const message = shared
+        ? `The shared search key has reached an overall monthly limit. Check your limit in Settings → Usage & limits, or ask the owner to check theirs.${unknown ? ` ${UNKNOWN_SPEND}` : ''}`
+        : error.message;
+      return {
+        status: 'over_cap',
+        reason: 'overall',
+        message: `Didn’t search: ${message} ${NO_SEARCH_GUIDANCE}`,
+      };
+    }
+    if (!hold)
+      return {
+        status: 'over_cap',
+        reason: 'budget',
+        message: `Didn’t search: this month’s web search budget is used. The person can raise it in Settings › Usage & limits.${this.holds.unknown(holder).length || this.holds.unknown(account).length ? ` ${UNKNOWN_SPEND}` : ''}`,
+      };
+    try {
+      const outcome = await execute(key, hold);
+      if (outcome.error) {
+        signal?.throwIfAborted();
+        return outcome.error;
+      }
+      hold.finish({
+        complete: true,
+        record: () =>
+          this.record({
+            account,
+            botId,
+            chatId,
+            runId,
+            kind: 'search',
+            resource: provider.id,
+            quantity: provider.costQuantity ?? { searches: 1 },
+            amountMicros: provider.microsPerQuery,
+            pricing: 'metered',
+            meta: { ...provider.costMeta, ...viaMeta(via) },
+          }),
+      });
+      signal?.throwIfAborted();
+      this.cache.set(cacheKey, outcome.results);
+      return { status: 'ok', results: outcome.results, cached: false };
+    } finally {
+      hold.finish();
+    }
   }
 
   async search(
     account: string,
     args: WebSearchInput | null | undefined,
-    { runId = null, rootRunId = null, botId = null, chatId = null, signal }: SearchScope = {},
+    scope: SearchScope = {},
   ): Promise<SearchOutcome> {
+    const { runId = null, rootRunId = null, signal } = scope;
     signal?.throwIfAborted();
-    const spec = searchProvider(DEFAULT_SEARCH_PROVIDER) as SearchProvider;
+    const spec = searchProvider(DEFAULT_SEARCH_PROVIDER);
+    if (!spec) throw new WebSearchError('Unknown search provider.');
     const checked = checkArgs(args);
     const query = typeof args?.query === 'string' ? fenceSafe(args.query, LIMITS.queryChars) : '';
     if (checked.problem)
       return { status: 'refused', query, reason: 'bad_arguments', message: checked.problem };
     if (args?.source !== undefined) {
-      const source = args.source;
-      const base = { query, provider: 'treg', source };
+      const base = { query, provider: 'treg', source: args.source };
       if (!this.tregEnabled(account))
         return {
           ...base,
@@ -228,12 +320,10 @@ export class WebSearch {
           message:
             'Treg is off. For a direct request that requires Treg, use propose_setting with open_settings and section web-search.',
         };
-      let token;
+      let token: string | null = null;
       try {
         token = this.keys.get(account, 'treg');
-      } catch {
-        token = null;
-      }
+      } catch {}
       if (!token)
         return {
           ...base,
@@ -244,7 +334,7 @@ export class WebSearch {
       const reply = await searchTreg(
         this.fetchImpl,
         token,
-        source,
+        args.source,
         checked,
         this.timeoutMs,
         signal,
@@ -260,184 +350,54 @@ export class WebSearch {
       return { ...base, status: 'ok', results, note: UNTRUSTED_NOTE };
     }
     const base = { query: fenceSafe(checked.query, LIMITS.queryChars), provider: spec.id };
-    let key: string | null | undefined;
-    const { credential, owner: via } = this.credentials.forAccount(account, spec.id);
-    try {
-      key = credential?.get() ?? null;
-    } catch {
-      key = undefined;
-    }
-    if (key === undefined)
-      return {
-        ...base,
-        status: 'no_key',
-        reason: 'unreadable',
-        message: `The saved ${spec.label} key can’t be read. The person can remove it and add it again in Settings → Tools → Web search.`,
-      };
-    if (!key)
-      return {
-        ...base,
-        status: 'no_key',
-        message: `Web search isn’t set up. The person can add a ${spec.label} key in Settings → Tools → Web search (1,000 free searches a month). Check relevant saved evidence or known primary pages with web_read. Use your own browser to visit public HTTPS sites directly. Respect the same spending limits on every route. If current facts remain unverified, say so.`,
-      };
-
-    signal?.throwIfAborted();
-    const cacheKey = `${account}\0${spec.id}\0${JSON.stringify([checked.query.toLowerCase(), checked.freshness, checked.site, checked.maxResults])}`;
-    const cached = this.cache.get(cacheKey);
-    let raw: ProviderResult[];
-    if (cached) {
-      raw = cached;
-    } else {
-      let hold: SpendHoldHandle | null;
-      try {
-        hold = this.reserveFor(account, via, spec.microsPerQuery);
-      } catch (error) {
-        if (!(error instanceof OverallLimitError)) throw error;
-        const unknown =
-          via === HOUSEHOLD_OWNER &&
-          [account, this.credentials.owner].some((who) => this.budgets!.unknownHolds(who).length);
-        const message =
-          via === HOUSEHOLD_OWNER
-            ? `The shared search key has reached an overall monthly limit. Check your limit in Settings → Usage & limits, or ask the owner to check theirs.${unknown ? ` ${UNKNOWN_SPEND}` : ''}`
-            : error.message;
-        return {
-          ...base,
-          status: 'over_cap',
-          reason: 'overall',
-          message: `Didn’t search: ${message} Check relevant saved evidence or known primary pages with web_read. Use your own browser to visit public HTTPS sites directly. Respect the same spending limits on every route. If current facts remain unverified, say so.`,
-        };
-      }
-      if (!hold) {
-        const holder = via === HOUSEHOLD_OWNER ? this.credentials.owner : account;
-        const uncertainty =
-          this.holds.unknown(holder).length || this.holds.unknown(account).length
-            ? ` ${UNKNOWN_SPEND}`
-            : '';
-        return {
-          ...base,
-          status: 'over_cap',
-          reason: 'budget',
-          message: `Didn’t search: this month’s web search budget is used. The person can raise it in Settings › Usage & limits.${uncertainty}`,
-        };
-      }
-      try {
+    const raw = await this.queryProvider(
+      account,
+      {
+        ...spec,
+        missingKeyMessage: `Web search isn’t set up. The person can add a ${spec.label} key in Settings → Tools → Web search (1,000 free searches a month). ${NO_SEARCH_GUIDANCE}`,
+        costQuantity: { searches: 1, credits: 1 },
+        costMeta: { depth: 'basic' },
+      },
+      checked,
+      async (key, hold) => {
         const outcome = await this.call(spec, key, checked, hold, signal);
-        if (outcome.error) {
-          signal?.throwIfAborted();
-          return { ...base, ...outcome.error };
-        }
-        raw = outcome.results;
-        hold.finish({
-          complete: true,
-          record: () =>
-            this.record({
-              account,
-              botId,
-              chatId,
-              runId,
-              kind: 'search',
-              resource: spec.id,
-              quantity: { searches: 1, credits: 1 },
-              amountMicros: spec.microsPerQuery,
-              pricing: 'metered',
-              meta: { depth: 'basic', ...viaMeta(via) },
-            }),
-        });
-        signal?.throwIfAborted();
-        this.cache.set(cacheKey, raw);
-      } finally {
-        hold.finish();
-      }
-    }
-    const results = this.listResults(raw, rootRunId ?? runId, checked.maxResults);
+        return outcome;
+      },
+      scope,
+    );
+    if (raw.status !== 'ok') return { ...base, ...raw };
+    const results = this.listResults(raw.results, rootRunId ?? runId, checked.maxResults);
     if (!results.length)
       return {
         ...base,
         status: 'no_results',
-        cached: !!cached,
+        cached: raw.cached,
         message: 'No results. Try different words, or drop freshness or site.',
       };
-    return { ...base, status: 'ok', cached: !!cached, results, note: UNTRUSTED_NOTE };
+    return { ...base, status: 'ok', cached: raw.cached, results, note: UNTRUSTED_NOTE };
   }
 
   async call(
     spec: SearchProvider,
     key: string,
-    { query, freshness, site, maxResults }: CheckedQuery,
+    checked: CheckedQuery,
     hold: SpendHoldHandle,
     signal?: AbortSignal,
-  ): Promise<CallOutcome> {
-    const body = {
-      query,
-      search_depth: 'basic',
-      max_results: maxResults,
-      include_answer: false,
-      include_raw_content: false,
-      include_images: false,
-      include_published_date: true,
-      ...(freshness ? { time_range: freshness } : {}),
-      ...(site ? { include_domains: [site] } : {}),
-    };
-    const retryable = (message: string) => ({
-      error: { status: 'provider_error', retryable: true, tried: [spec.id], message },
+  ): Promise<MeteredProviderCallOutcome> {
+    return executeTavilySearch({
+      spec,
+      key,
+      checked,
+      timeoutMs: this.timeoutMs,
+      signal,
+      send: async (init) => {
+        let response: Response;
+        response = await hold.fetch(this.fetchImpl)(`${this.base(spec)}/search`, {
+          ...init,
+        });
+        return response;
+      },
     });
-    let response: Response;
-    try {
-      response = await hold.fetch(this.fetchImpl)(`${this.base(spec)}/search`, {
-        method: 'POST',
-        redirect: 'manual',
-        headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: AbortSignal.any([
-          AbortSignal.timeout(this.timeoutMs),
-          ...([signal].filter(Boolean) as AbortSignal[]),
-        ]),
-      });
-    } catch (error) {
-      signal?.throwIfAborted();
-      return retryable(
-        (error as { name?: unknown } | null)?.name === 'TimeoutError'
-          ? `${spec.label} didn’t answer within ${Math.round(this.timeoutMs / 1000)} s.`
-          : `Couldn’t reach ${spec.label}.`,
-      );
-    }
-    if (response.status === 401 || response.status === 403) {
-      await discard(response);
-      return {
-        error: {
-          status: 'no_key',
-          reason: 'rejected',
-          message: `${spec.label} didn’t accept the saved key. The person can replace it in Settings → Tools → Web search.`,
-        },
-      };
-    }
-    if (response.status === 432 || response.status === 433) {
-      await discard(response);
-      return {
-        error: {
-          status: 'provider_error',
-          retryable: false,
-          tried: [spec.id],
-          message: `The ${spec.label} account’s search allowance is used up for now.`,
-        },
-      };
-    }
-    if (response.status === 429) {
-      await discard(response);
-      return retryable(`${spec.label} is rate limiting searches. Try again shortly.`);
-    }
-    if (!response.ok) {
-      await discard(response);
-      return retryable(`${spec.label} answered with an error (${response.status}).`);
-    }
-    let json: { results?: unknown } | null | undefined;
-    try {
-      json = await response.json();
-    } catch {
-      signal?.throwIfAborted();
-      return retryable(`${spec.label} sent an answer Botroom couldn’t read.`);
-    }
-    return { results: Array.isArray(json?.results) ? json.results : [] };
   }
 
   listResults(
@@ -488,7 +448,7 @@ export class WebSearch {
     return out;
   }
 
-  record(event: SearchCost) {
+  record(event: Omit<CostEventInput, 'source' | 'currency'>) {
     try {
       if (!this.costs) return false;
       this.costs.record({ source: 'web_search', currency: 'USD', ...event });
