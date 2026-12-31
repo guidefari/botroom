@@ -19,6 +19,7 @@ import type { Policy } from './policy.ts';
 import type { PreferenceChangeInput } from '../identity/index.ts';
 import type { AccessCardPayload } from './governance.ts';
 import { object } from './rule-validation.ts';
+import { isPublicWebSearch, resolveSearchRoute, searchCallKey } from './search-route.ts';
 import { isConnectionWrite } from './tool-sinks.ts';
 
 function canDecideCard(kind: string, decision: unknown): boolean {
@@ -187,6 +188,19 @@ export function decideCard(
     throw new Error('This question needs its exact typed answer, not an approval decision.');
   if (payload.kind === 'knowledge' && remember)
     throw new Error('Knowledge sharing is exact review only.');
+  if (
+    decision === 'allow' &&
+    payload.kind === 'tool' &&
+    typeof payload.tool === 'string' &&
+    isPublicWebSearch(payload.tool, payload.args)
+  ) {
+    const route = resolveSearchRoute(policy.db, payload.account ?? account);
+    if (
+      route.kind === 'corrupt' ||
+      searchCallKey(payload.args, route, payload.page ?? null) !== payload.exact
+    )
+      throw new Error('This web search route changed. Review the updated search instead.');
+  }
   policy.db.exec('BEGIN IMMEDIATE');
   try {
     let outcome: CardOutcome = { decision };

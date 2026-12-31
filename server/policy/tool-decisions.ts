@@ -17,6 +17,7 @@ import type {
 import type { Policy } from './policy.ts';
 import { markedRequest } from './request-labels.ts';
 import { decideOutboundPhoneCall } from './outbound-phone-decision.ts';
+import { decideSearchToolCall, isPublicWebSearch } from './search-route.ts';
 import { toolSubject } from './tool-subject.ts';
 import { isConnectionWrite, toolCallLabels, toolCrossing, toolCallCopy } from './tool-sinks.ts';
 import type { Crossing } from './tool-sinks.ts';
@@ -65,9 +66,8 @@ export function toolContext(policy: Policy, account: string) {
   return { homeHost: policy.homeHost?.(account) ?? null };
 }
 
-export function decideToolCall(
-  policy: Policy,
-  {
+export function decideToolCall(policy: Policy, request: ToolCallRequest) {
+  let {
     name,
     args,
     chatId,
@@ -87,8 +87,7 @@ export function decideToolCall(
     grants = null,
     cardless = false,
     ownComputer = false,
-  }: ToolCallRequest,
-) {
+  } = request;
   if (isConnectionWrite(name))
     return review
       ? policy.decideConnectionWrite({
@@ -213,6 +212,11 @@ export function decideToolCall(
     };
   }
   const publicBrowsing = name === 'cloud_action' && reach?.publicBrowsing === true;
+  const publicSearch = isPublicWebSearch(name, args);
+  if (publicSearch) {
+    const decided = decideSearchToolCall(policy, request);
+    if (decided) return decided;
+  }
   let crossing = toolCrossing(name, args, {
     page,
     marked: markedRequest(trust),
@@ -284,6 +288,7 @@ export function decideToolCall(
     isPublicLookupTool(name),
   );
   const exact = toolCallKey(name, args, page);
+  const searchCall = publicSearch ? toolCallKey(name, args) : null;
   let beyond =
     result.decision === 'deny' || publicBrowsing ? null : unreachableSite(args, crossing, reach);
   if (beyond && gift?.given) {
@@ -348,6 +353,7 @@ export function decideToolCall(
         )
       : null;
     if (refused) return { ...result, decision: 'deny', reason: refused };
+    if (searchCall) policy.voidStalePageCards(chatId, rootRunId, searchCall, exact);
     policy.spendToolCard(chatId, rootRunId, exact);
     return result;
   }
@@ -369,8 +375,9 @@ export function decideToolCall(
     normalizeLabel(trust.labels).confidentiality !== 'secret'
   )
     return { ...result, decision: 'deny', ownBrowser: true, capabilityId: null };
-  const call = page === null ? null : toolCallKey(name, args);
-  if (call && policy.voidStalePageCards(chatId, rootRunId, call, exact)) pageChanged = true;
+  const call = page !== null ? toolCallKey(name, args) : searchCall;
+  if (call && policy.voidStalePageCards(chatId, rootRunId, call, exact) && page !== null)
+    pageChanged = true;
   if (pageChanged) result = { ...result, reason: PAGE_CHANGED_REASON };
   const waiting = policy.db
     .prepare(`SELECT id FROM policy_cards WHERE chatId=? AND status='pending' AND deadline>? AND json_extract(payload,'$.kind')='tool'
@@ -391,7 +398,8 @@ export function decideToolCall(
     botId,
     principals,
     crossing,
-    ...(page ? { page, call } : {}),
+    ...(page ? { page } : {}),
+    ...(call ? { call } : {}),
     review: {
       reason: result.reason,
       flagged: result.flagged,

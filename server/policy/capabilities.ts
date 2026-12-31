@@ -31,7 +31,14 @@ import type {
 } from './policy-records.ts';
 import type { Policy } from './policy.ts';
 import { markedRequest } from './request-labels.ts';
+import {
+  explicitRouteCrossing,
+  isPublicWebSearch,
+  resolveSearchRoute,
+  searchCallKey,
+} from './search-route.ts';
 import { isConnectionWrite, toolCrossing, toolCallLabels } from './tool-sinks.ts';
+import type { Crossing } from './tool-sinks.ts';
 
 export function capability(policy: Policy, id: unknown): CapabilityRow | null {
   return typeof id === 'string'
@@ -264,16 +271,27 @@ export function liveToolOffer(policy: Policy, card: PolicyCard, account: string)
     untrusted: policy.store.readUntrusted(payload.rootRunId),
   };
   const write = isConnectionWrite(payload.tool);
-  const crossing = write
-    ? ownMailCrossing(policy, payload.tool, payload.args, account)
-    : toolCrossing(payload.tool, payload.args, {
-        page,
-        marked: markedRequest(trust),
-        ...policy.toolContext(account),
-      });
+  const searchRoute = isPublicWebSearch(payload.tool, payload.args)
+    ? resolveSearchRoute(policy.db, account)
+    : null;
+  if (searchRoute?.kind === 'corrupt') throw new Error('This grant is no longer offered.');
+  const expectedExact = searchRoute
+    ? searchCallKey(payload.args, searchRoute, page)
+    : toolCallKey(payload.tool, payload.args, page);
+  let crossing: Crossing | null;
+  if (write) {
+    crossing = ownMailCrossing(policy, payload.tool, payload.args, account);
+  } else if (searchRoute?.kind === 'explicit') {
+    crossing = explicitRouteCrossing(searchRoute.hosts, payload.rootRunId ?? null);
+  } else {
+    crossing = toolCrossing(payload.tool, payload.args, {
+      page,
+      marked: markedRequest(trust),
+      ...policy.toolContext(account),
+    });
+  }
   if (write && !crossing) throw new Error('This grant is no longer offered.');
-  if (!crossing || toolCallKey(payload.tool, payload.args, page) !== payload.exact)
-    throw new Error('This review’s call changed.');
+  if (!crossing || expectedExact !== payload.exact) throw new Error('This review’s call changed.');
   const subject = {
     botId: payload.botId,
     requester: account,

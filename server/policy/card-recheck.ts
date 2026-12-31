@@ -3,11 +3,18 @@ import { isPublicLookupTool } from '../tools/index.ts';
 import { capabilityMatches } from '../trust/index.ts';
 import type { Capability } from '../trust/index.ts';
 import { ownMailCrossing } from './connection-writes.ts';
+import { toolEffect } from './effects.ts';
 import { applyHomeOrPublicExemption, isHomeWebRead } from './home-read-exemption.ts';
 import { settleCardNotNeeded } from './policy-card-states.ts';
 import type { CardPayload, RequestTrust, StoredCard } from './policy-records.ts';
 import type { Policy } from './policy.ts';
 import { markedRequest } from './request-labels.ts';
+import {
+  decideSearchRouteRule,
+  evaluateExplicitSearchRoute,
+  isPublicWebSearch,
+  resolveSearchRoute,
+} from './search-route.ts';
 import { toolSubject } from './tool-subject.ts';
 import { TOOL_SINKS, isConnectionWrite, toolCrossing } from './tool-sinks.ts';
 
@@ -41,6 +48,27 @@ function noLongerAsked(policy: Policy, card: StoredCard, trustOf: Recheck['trust
     return false;
   const account = payload.account ?? WORKSPACE_OWNER;
   const trust = trustOf(rootRunId);
+  if (isPublicWebSearch(name, args)) {
+    const route = resolveSearchRoute(policy.db, account);
+    if (route.kind === 'corrupt') return false;
+    if (route.kind === 'explicit') {
+      const evaluated = evaluateExplicitSearchRoute(policy, {
+        args,
+        chatId: card.chatId,
+        botId,
+        account,
+        principals,
+        rootRunId,
+        trust,
+        grants: null,
+        providers: route.providers,
+      });
+      return evaluated.kind === 'allow' && !evaluated.usedCapability;
+    }
+    if (decideSearchRouteRule(policy, [route.provider], principals)) return false;
+  } else if (name === 'web_search') {
+    if (policy.decide(toolEffect(name, args), principals).decision !== 'allow') return false;
+  }
   const crossing = toolCrossing(name, args, {
     marked: markedRequest(trust),
     ...policy.toolContext(account),
