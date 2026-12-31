@@ -32,6 +32,7 @@ import { commandRules, decodeRule } from './rule-validation.ts';
 import type { StoredRuleRow } from './rule-validation.ts';
 import { APPROVAL_WINDOW_MS } from './card-limits.ts';
 import * as toolDecisions from './tool-decisions.ts';
+import * as searchProviderPolicy from './search-provider-policy.ts';
 import * as connectionWrites from './connection-writes.ts';
 import * as taskPlans from './task-plans.ts';
 import * as egressGrants from './egress-grants.ts';
@@ -283,6 +284,9 @@ export class Policy {
   }
   decideToolHop(...args: Rest<typeof toolDecisions.decideToolHop>) {
     return toolDecisions.decideToolHop(this, ...args);
+  }
+  decideSearchProvider(...args: Rest<typeof searchProviderPolicy.decideSearchProvider>) {
+    return searchProviderPolicy.decideSearchProvider(this, ...args);
   }
   voidStalePageCards(...args: Rest<typeof cardLifecycle.voidStalePageCards>) {
     return cardLifecycle.voidStalePageCards(this, ...args);

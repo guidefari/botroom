@@ -127,4 +127,5 @@ export type SearchScope = {
   botId?: string | null;
   chatId?: string | null;
   signal?: AbortSignal;
+  authorizeProvider?: (provider: 'exa' | 'tavily') => boolean;
 };
