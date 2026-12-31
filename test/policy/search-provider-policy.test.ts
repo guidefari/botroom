@@ -10,7 +10,6 @@ import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream';
 import type { AssistantMessage, JsonObject } from '@earendil-works/pi-ai';
-import { Cause, Effect, Exit, Layer } from 'effect';
 import { Type } from 'typebox';
 import type { Static, TSchema } from 'typebox';
 import { Privacy } from '../../server/access/index.ts';
@@ -18,17 +17,13 @@ import { Execution } from '../../server/execution/execution.ts';
 import { Policy, searchProviderRoute, toolCrossing } from '../../server/policy/index.ts';
 import type { SearchProviderDecisionRequest } from '../../server/policy/index.ts';
 import { createRuntime } from '../../server/runtime/compose.ts';
+import { CostBudgets } from '../../server/spend/cost-budgets.ts';
+import { Costs } from '../../server/spend/costs.ts';
 import { Store } from '../../server/store/store.ts';
-import {
-  SearchDeniedError,
-  SearchRouting,
-  makeSearchProvidersLayer,
-  searchRoutingLayer,
-} from '../../server/tools/search-routing.ts';
+import { writeSearchPreference } from '../../server/tools/search-preferences.ts';
 import { webSearchTool } from '../../server/tools/web-search-tool.ts';
 import type { ToolChildAuthority } from '../../server/tools/web-search-tool.ts';
 import { WebSearch } from '../../server/tools/web-search.ts';
-import { checkArgs } from '../../server/tools/web-search-query.ts';
 import type {
   SearchOutcome,
   SearchScope,
@@ -511,70 +506,58 @@ test('webSearchTool exposes synchronous SearchScope.authorizeProvider for router
   assert.equal(h.usageRows().length, 1);
   activeCrossing = null;
 
+  const searchDb = new DatabaseSync(':memory:');
+  const searchKeys = new ProviderKeys(searchDb, TEST_SECRET);
+  const searchCosts = new Costs(searchDb);
+  const searchBudgets = new CostBudgets(searchDb, { costs: searchCosts });
+  const dispatched: string[] = [];
   const webSearch = new WebSearch({
-    keys: new ProviderKeys(new DatabaseSync(':memory:'), TEST_SECRET),
+    keys: searchKeys,
+    costs: searchCosts,
+    budgets: searchBudgets,
+    fetch: async (url) => {
+      dispatched.push(String(url));
+      return Response.json({
+        results: [{ url: 'https://example.com/cached', title: 'Cached', content: 'ok' }],
+      });
+    },
   });
-  const checked = checkArgs({ query: 'effect v4' });
-  assert.equal('problem' in checked, false);
-  if ('problem' in checked) throw new Error(checked.problem);
-  let tavilyMode: 'cached' | 'no_key' | 'over_cap' = 'cached';
-  const priorityLayer = searchRoutingLayer.pipe(
-    Layer.provide(
-      makeSearchProvidersLayer({
-        authorize: Effect.fn('TestPriorityPreflight.authorize')(function* (input) {
-          for (const provider of input.preference.order) {
-            if (input.scope.authorizeProvider && !input.scope.authorizeProvider(provider)) {
-              return yield* new SearchDeniedError({
-                reason: 'policy',
-                provider,
-                message: `Policy denied ${provider}.`,
-              });
-            }
-          }
-        }),
-        providers: {
-          tavily: Effect.fn('TestPriorityPreflight.tavily')(function* () {
-            if (tavilyMode === 'cached') {
-              return {
-                status: 'ok',
-                cached: true,
-                results: [{ url: 'https://example.com/cached', title: 'Cached', content: 'ok' }],
-              };
-            }
-            if (tavilyMode === 'no_key') {
-              return { status: 'no_key', reason: 'missing', message: 'No Tavily key.' };
-            }
-            return yield* new SearchDeniedError({
-              reason: 'budget',
-              provider: 'tavily',
-              message: 'Over cap.',
-            });
-          }),
-          exa: Effect.fn('TestPriorityPreflight.exa')(function* () {
-            return { status: 'no_key', reason: 'missing', message: 'No Exa key.' };
-          }),
-        },
-      }),
-    ),
+  writeSearchPreference(searchDb, 'owner', { strategy: 'priority', order: ['tavily', 'exa'] });
+  await invoke({ query: 'priority-no-key' });
+  assert.equal(
+    (await webSearch.search('owner', { query: 'effect v4' }, lastScope)).status,
+    'no_key',
   );
-  const modes: ReadonlyArray<'cached' | 'no_key' | 'over_cap'> = ['cached', 'no_key', 'over_cap'];
-  for (const mode of modes) {
-    tavilyMode = mode;
-    await invoke({ query: `priority-${mode}` });
-    await Effect.runPromiseExit(
-      Effect.gen(function* () {
-        const routing = yield* SearchRouting;
-        return yield* routing.search({
-          account: 'owner',
-          query: checked,
-          preference: { strategy: 'priority', order: ['tavily', 'exa'] },
-          scope: lastScope,
-          listResults: webSearch.listResults.bind(webSearch),
-        });
-      }).pipe(Effect.provide(priorityLayer)),
-    );
-  }
   assert.equal(h.usageRows().length, 1);
+
+  searchKeys.set('owner', 'tavily', TAVILY_KEY);
+  searchBudgets.setCap('owner', 'web_search', 0.01);
+  await invoke({ query: 'priority-live' });
+  const live = await webSearch.search('owner', { query: 'effect v4' }, lastScope);
+  assert.equal(live.status, 'ok');
+  assert.equal(live.cached, false);
+  assert.equal(h.usageRows().length, 2);
+  assert.deepEqual(h.usageRows()[1], {
+    capabilityId: tavilyGrant.id,
+    host: 'api.tavily.com',
+    method: 'POST',
+    decision: 'allowed',
+  });
+
+  await invoke({ query: 'priority-cached' });
+  const cached = await webSearch.search('owner', { query: 'effect v4' }, lastScope);
+  assert.equal(cached.status, 'ok');
+  assert.equal(cached.cached, true);
+  assert.equal(h.usageRows().length, 2);
+  assert.equal(dispatched.length, 1);
+
+  await invoke({ query: 'priority-over-cap' });
+  assert.equal(
+    (await webSearch.search('owner', { query: 'effect v4 over cap' }, lastScope)).status,
+    'over_cap',
+  );
+  assert.equal(h.usageRows().length, 2);
+  assert.equal(dispatched.length, 1);
 
   nextOutcome = { status: 'no_key', provider: 'tavily', message: 'Missing Tavily key.' };
   const tavilyNoKey = JSON.parse(await invoke({ query: 'effect v4' }));
@@ -616,60 +599,14 @@ test('webSearchTool exposes synchronous SearchScope.authorizeProvider for router
   assert.equal(lastScope?.recordProviderUse?.('exa'), false);
   assert.equal(lastScope?.authorizeProvider?.('tavily'), true);
 
-  const dispatched: string[] = [];
-  const routingLayer = searchRoutingLayer.pipe(
-    Layer.provide(
-      makeSearchProvidersLayer({
-        authorize: Effect.fn('TestPreflight.authorize')(function* (input) {
-          for (const provider of input.preference.order) {
-            if (input.scope.authorizeProvider && !input.scope.authorizeProvider(provider)) {
-              return yield* new SearchDeniedError({
-                reason: 'policy',
-                provider,
-                message: `Policy denied ${provider}.`,
-              });
-            }
-          }
-        }),
-        providers: {
-          tavily: Effect.fn('TestPreflight.tavily')(function* () {
-            dispatched.push('tavily');
-            return { status: 'ok', results: [], cached: false };
-          }),
-          exa: Effect.fn('TestPreflight.exa')(function* () {
-            dispatched.push('exa');
-            return { status: 'ok', results: [], cached: false };
-          }),
-        },
-      }),
-    ),
-  );
-
-  const deniedExit = await Effect.runPromiseExit(
-    Effect.gen(function* () {
-      const routing = yield* SearchRouting;
-      return yield* routing.search({
-        account: 'owner',
-        query: checked,
-        preference: { strategy: 'blend', order: ['tavily', 'exa'] },
-        scope: lastScope,
-        listResults: webSearch.listResults.bind(webSearch),
-      });
-    }).pipe(Effect.provide(routingLayer)),
-  );
-  assert.equal(Exit.isFailure(deniedExit), true);
-  if (Exit.isFailure(deniedExit)) {
-    const err = Cause.findErrorOption(deniedExit.cause);
-    assert.equal(err._tag, 'Some');
-    if (err._tag === 'Some') {
-      assert.equal(err.value._tag, 'SearchDeniedError');
-      if (err.value._tag === 'SearchDeniedError') {
-        assert.equal(err.value.reason, 'policy');
-        assert.equal(err.value.provider, 'exa');
-      }
-    }
-  }
+  dispatched.length = 0;
+  writeSearchPreference(searchDb, 'owner', { strategy: 'blend', order: ['tavily', 'exa'] });
+  const deniedBlend = await webSearch.search('owner', { query: 'blend denied' }, lastScope);
+  assert.equal(deniedBlend.status, 'refused');
+  assert.equal(deniedBlend.reason, 'policy');
+  assert.equal(deniedBlend.provider, 'exa');
   assert.deepEqual(dispatched, []);
+  assert.equal(h.usageRows().length, 2);
 
   now = 1_000;
   const deniedChildren: ToolChildAuthority[] = [

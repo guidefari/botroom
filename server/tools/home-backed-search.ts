@@ -76,8 +76,11 @@ export class HomeBackedSearch extends WebSearch {
     args: WebSearchInput | null | undefined,
     scope: SearchScope = {},
   ): Promise<SearchOutcome> {
+    scope.signal?.throwIfAborted();
     const checked = checkArgs(args);
     if (args?.source !== undefined || checked.problem) return super.search(account, args, scope);
+    const routed = await this.routing.searchExplicit(account, checked, scope);
+    if (routed !== null) return routed;
     const runKey = scope.rootRunId ?? scope.runId ?? null;
     const canTryExa =
       Boolean(this.#exa) &&
@@ -88,7 +91,10 @@ export class HomeBackedSearch extends WebSearch {
           return error ? null : null;
         })
       : Promise.resolve(null);
-    const [first, exaRaw] = await Promise.all([super.search(account, args, scope), exaPromise]);
+    const [first, exaRaw] = await Promise.all([
+      this.searchDefault(account, checked, scope),
+      exaPromise,
+    ]);
     scope.signal?.throwIfAborted();
 
     if (canTryExa) {
