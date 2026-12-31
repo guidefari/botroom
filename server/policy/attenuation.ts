@@ -1,5 +1,6 @@
 import { ALL_BOTS, joinLabels, normalizeLabel } from '../trust/index.ts';
 import { toolEffect, ARGUMENT_EFFECT_TOOLS } from './policy.ts';
+import { decideWebSearchAttenuation } from './search-route.ts';
 import type { LabelsInput, TrustLabel } from '../trust/index.ts';
 import type { Policy } from './policy.ts';
 import type { Effect } from './policy-records.ts';
@@ -7,7 +8,9 @@ import type { Effect } from './policy-records.ts';
 export type ToolCeiling = 'allow' | 'ask' | 'per_call';
 export type AuthorityLevel = 'read' | 'draft' | 'act';
 type Vocabulary<Value> = Value[] & { includes(value: unknown): value is Value };
-type PolicyRead = Pick<Policy, 'rules' | 'revision' | 'decide' | 'capabilitiesFor'>;
+type PolicyRead = Pick<Policy, 'rules' | 'revision' | 'decide' | 'capabilitiesFor'> & {
+  readonly db?: Policy['db'];
+};
 export type DelegatingTurn = {
   runId: string;
   rootRunId: string;
@@ -96,6 +99,11 @@ export function attenuate(
     if (request.kind === 'helper' && request.exclude?.has(name)) continue;
     if (ARGUMENT_EFFECT_TOOLS.has(name)) {
       tools[name] = 'per_call';
+      continue;
+    }
+    if (name === 'web_search') {
+      const decided = decideWebSearchAttenuation(view, parent.account, principals, policy.db);
+      if (decided !== 'deny') tools[name] = decided;
       continue;
     }
     let effect: Effect;

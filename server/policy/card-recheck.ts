@@ -10,7 +10,7 @@ import type { CardPayload, RequestTrust, StoredCard } from './policy-records.ts'
 import type { Policy } from './policy.ts';
 import { markedRequest } from './request-labels.ts';
 import {
-  decideSearchProviderRules,
+  decideSearchRouteRule,
   evaluateExplicitSearchRoute,
   isPublicWebSearch,
   resolveSearchRoute,
@@ -65,7 +65,7 @@ function noLongerAsked(policy: Policy, card: StoredCard, trustOf: Recheck['trust
       });
       return evaluated.kind === 'allow' && !evaluated.usedCapability;
     }
-    if (decideSearchProviderRules(policy, route.provider, principals)) return false;
+    if (decideSearchRouteRule(policy, [route.provider], principals)) return false;
   } else if (name === 'web_search') {
     if (policy.decide(toolEffect(name, args), principals).decision !== 'allow') return false;
   }

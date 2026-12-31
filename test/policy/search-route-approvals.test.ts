@@ -261,40 +261,90 @@ test('stale cards and offers cannot be approved or spent after the explicit prov
   assert.equal(bothCard.payload.crossing?.path, '/search');
   h.approve(bothCard);
 
+  writeSearchPreference(h.store.db, 'owner', { strategy: 'priority', order: ['exa', 'tavily'] });
+  const blendToPriority = h.decide({ trust: { labels: SECRET, untrusted: true } });
+  assert.ok(
+    blendToPriority &&
+      blendToPriority.decision === 'ask' &&
+      'card' in blendToPriority &&
+      blendToPriority.card,
+  );
+  assert.equal(h.policy.card(bothCard.id)?.status, 'invalidated');
+  assert.notEqual(blendToPriority.card.id, bothCard.id);
+
+  const pendingPriority = blendToPriority.card;
+  writeSearchPreference(h.store.db, 'owner', { strategy: 'blend', order: ['exa', 'tavily'] });
+  assert.throws(() => h.approve(pendingPriority, 'allow'), /route changed/);
+  writeSearchPreference(h.store.db, 'owner', { strategy: 'priority', order: ['exa', 'tavily'] });
+  h.approve(pendingPriority);
+
+  writeSearchPreference(h.store.db, 'owner', { strategy: 'priority', order: ['tavily', 'exa'] });
+  const reorderedPriority = h.decide({ trust: { labels: SECRET, untrusted: true } });
+  assert.ok(
+    reorderedPriority &&
+      reorderedPriority.decision === 'ask' &&
+      'card' in reorderedPriority &&
+      reorderedPriority.card,
+  );
+  assert.equal(h.policy.card(pendingPriority.id)?.status, 'invalidated');
+  assert.deepEqual(reorderedPriority.card.payload.crossing?.hosts, [
+    'api.tavily.com',
+    'api.exa.ai',
+  ]);
+  h.approve(reorderedPriority.card);
+
+  writeSearchPreference(h.store.db, 'owner', { strategy: 'blend', order: ['tavily', 'exa'] });
+  const priorityToBlend = h.decide({ trust: { labels: SECRET, untrusted: true } });
+  assert.ok(
+    priorityToBlend &&
+      priorityToBlend.decision === 'ask' &&
+      'card' in priorityToBlend &&
+      priorityToBlend.card,
+  );
+  assert.equal(h.policy.card(reorderedPriority.card.id)?.status, 'invalidated');
+
+  const pendingBlend = priorityToBlend.card;
+  writeSearchPreference(h.store.db, 'owner', { strategy: 'blend', order: ['exa', 'tavily'] });
+  assert.throws(() => h.approve(pendingBlend, 'allow'), /route changed/);
+  writeSearchPreference(h.store.db, 'owner', { strategy: 'blend', order: ['tavily', 'exa'] });
+  h.approve(pendingBlend);
+
   writeSearchPreference(h.store.db, 'owner', null);
   const backToAuto = h.decide({ trust: { labels: SECRET, untrusted: true } });
   assert.ok(backToAuto && backToAuto.decision === 'ask' && 'card' in backToAuto && backToAuto.card);
-  assert.equal(h.policy.card(bothCard.id)?.status, 'invalidated');
+  assert.equal(h.policy.card(pendingBlend.id)?.status, 'invalidated');
   assert.equal(backToAuto.card.payload.review?.destination, 'api.tavily.com');
   assert.deepEqual(backToAuto.card.payload.crossing?.methods, ['GET']);
   h.approve(backToAuto.card);
 
-  writeSearchPreference(h.store.db, 'owner', { strategy: 'priority', order: ['tavily'] });
-  const autoToExplicitTavily = h.decide({ trust: { labels: SECRET, untrusted: true } });
+  writeSearchPreference(h.store.db, 'owner', { strategy: 'priority', order: ['tavily', 'exa'] });
+  const autoToExplicit = h.decide({ trust: { labels: SECRET, untrusted: true } });
   assert.ok(
-    autoToExplicitTavily &&
-      autoToExplicitTavily.decision === 'ask' &&
-      'card' in autoToExplicitTavily &&
-      autoToExplicitTavily.card,
+    autoToExplicit &&
+      autoToExplicit.decision === 'ask' &&
+      'card' in autoToExplicit &&
+      autoToExplicit.card,
   );
   assert.equal(h.policy.card(backToAuto.card.id)?.status, 'invalidated');
-  assert.deepEqual(autoToExplicitTavily.card.payload.crossing?.methods, ['POST']);
-  assert.equal(autoToExplicitTavily.card.payload.crossing?.path, '/search');
+  assert.deepEqual(autoToExplicit.card.payload.crossing?.methods, ['POST']);
+  assert.equal(autoToExplicit.card.payload.crossing?.path, '/search');
 
   const forgedOfferCard: PolicyCard = {
-    ...autoToExplicitTavily.card,
+    ...autoToExplicit.card,
     payload: {
-      ...autoToExplicitTavily.card.payload,
+      ...autoToExplicit.card.payload,
       capabilityOffer: {
         sink: 'net.read',
-        scope: { hosts: ['api.tavily.com'], methods: ['GET'] },
+        scope: { hosts: ['api.tavily.com', 'api.exa.ai'], methods: ['GET'] },
         dataClass: 'private',
         expiry: '30d',
         expiries: ['30d'],
       },
     },
   };
-  writeSearchPreference(h.store.db, 'owner', { strategy: 'priority', order: ['exa'] });
+  writeSearchPreference(h.store.db, 'owner', { strategy: 'blend', order: ['tavily', 'exa'] });
+  assert.throws(() => h.policy.liveToolOffer(forgedOfferCard, 'owner'), /call changed/);
+  writeSearchPreference(h.store.db, 'owner', { strategy: 'priority', order: ['exa', 'tavily'] });
   assert.throws(() => h.policy.liveToolOffer(forgedOfferCard, 'owner'), /call changed/);
 });
 
@@ -367,36 +417,80 @@ test('per-provider denies isolate single-provider routes, block two-provider rou
       expectedRevision: h.policy.revision,
     }).savedRuleId;
 
+  const insertAskRule = (resource: string, botId?: string) => {
+    const id = `ask-${randomUUID()}`;
+    const rule = {
+      scope: botId ? 'bot' : 'global',
+      ...(botId ? { botId } : {}),
+      action: 'web_read',
+      resource,
+      decision: 'ask',
+    };
+    h.store.db.prepare('INSERT INTO policy_rules VALUES (?,?,?)').run(id, JSON.stringify(rule), 1);
+    return id;
+  };
+
+  const deleteRawRule = (id: string) => {
+    h.store.db.prepare('DELETE FROM policy_rules WHERE id=?').run(id);
+  };
+
   const revokeRule = (id: string) => h.policy.revoke({ id, expectedRevision: h.policy.revision });
+
+  const delegate = (tag: string) =>
+    attenuate(
+      { policy: h.policy, owns: () => true },
+      {
+        runId: `run-${tag}`,
+        rootRunId: `root-${tag}`,
+        account: 'owner',
+        botId: h.parentBot.id,
+        principals: [h.parentBot.id],
+        tools: ['web_search', 'datetime'],
+      },
+      { kind: 'teammate', childBotId: h.bot.id },
+    );
 
   const tavilyDeny = denyRule('tavily');
 
-  const delegated = attenuate(
-    { policy: h.policy, owns: () => true },
-    {
-      runId: 'run-parent',
-      rootRunId: 'root-1',
-      account: 'owner',
-      botId: h.parentBot.id,
-      principals: [h.parentBot.id],
-      tools: ['web_search', 'datetime'],
-    },
-    { kind: 'teammate', childBotId: h.bot.id },
-  );
-  assert.equal(Object.hasOwn(delegated.tools, 'web_search'), true);
-
-  assert.equal(h.decide({ principals: delegated.principals })?.decision, 'deny');
+  const autoDelegatedUnderDeny = delegate('auto-deny');
+  assert.equal(Object.hasOwn(autoDelegatedUnderDeny.tools, 'web_search'), false);
+  assert.equal(h.decide({ principals: autoDelegatedUnderDeny.principals })?.decision, 'deny');
 
   writeSearchPreference(h.store.db, 'owner', { strategy: 'priority', order: ['exa'] });
-  assert.equal(h.decide({ principals: delegated.principals })?.decision, 'allow');
+  const exaDelegatedUnderTavilyDeny = delegate('exa-tavily-deny');
+  assert.equal(exaDelegatedUnderTavilyDeny.tools.web_search, 'allow');
+  assert.equal(h.decide({ principals: exaDelegatedUnderTavilyDeny.principals })?.decision, 'allow');
 
   writeSearchPreference(h.store.db, 'owner', { strategy: 'priority', order: ['tavily', 'exa'] });
-  assert.equal(h.decide({ principals: delegated.principals })?.decision, 'deny');
+  assert.equal(Object.hasOwn(delegate('two-tavily-deny').tools, 'web_search'), false);
+  assert.equal(h.decide({ principals: [h.parentBot.id, h.bot.id] })?.decision, 'deny');
 
   writeSearchPreference(h.store.db, 'owner', { strategy: 'blend', order: ['exa', 'tavily'] });
-  assert.equal(h.decide({ principals: delegated.principals })?.decision, 'deny');
+  assert.equal(h.decide({ principals: [h.parentBot.id, h.bot.id] })?.decision, 'deny');
 
   revokeRule(tavilyDeny);
+
+  writeSearchPreference(h.store.db, 'owner', null);
+  const tavilyAskId = insertAskRule('tavily');
+  assert.equal(delegate('auto-ask').tools.web_search, 'ask');
+  const autoAskDecision = h.decide();
+  assert.equal(autoAskDecision?.decision, 'ask');
+  assert.equal(
+    autoAskDecision && 'card' in autoAskDecision ? autoAskDecision.card : undefined,
+    undefined,
+  );
+
+  writeSearchPreference(h.store.db, 'owner', { strategy: 'priority', order: ['exa'] });
+  assert.equal(delegate('exa-tavily-ask').tools.web_search, 'allow');
+  assert.equal(h.decide()?.decision, 'allow');
+
+  const exaDenyWithTavilyAsk = denyRule('exa');
+  writeSearchPreference(h.store.db, 'owner', { strategy: 'priority', order: ['tavily', 'exa'] });
+  assert.equal(h.decide()?.decision, 'deny');
+  assert.equal(Object.hasOwn(delegate('ask-plus-deny').tools, 'web_search'), false);
+  revokeRule(exaDenyWithTavilyAsk);
+  deleteRawRule(tavilyAskId);
+
   const tavilyHostDeny = denyRule('api.tavily.com');
   writeSearchPreference(h.store.db, 'owner', { strategy: 'blend', order: ['exa', 'tavily'] });
   assert.equal(h.decide()?.decision, 'deny');
@@ -429,27 +523,17 @@ test('per-provider denies isolate single-provider routes, block two-provider rou
 
   const exaHostDeny = denyRule('api.exa.ai', h.parentBot.id);
   writeSearchPreference(h.store.db, 'owner', { strategy: 'priority', order: ['tavily'] });
+  assert.equal(delegate('tavily-exa-deny').tools.web_search, 'allow');
   assert.equal(h.decide({ principals: [h.parentBot.id, h.bot.id] })?.decision, 'allow');
   writeSearchPreference(h.store.db, 'owner', { strategy: 'priority', order: ['exa'] });
+  assert.equal(Object.hasOwn(delegate('exa-exa-deny').tools, 'web_search'), false);
   assert.equal(h.decide({ principals: [h.parentBot.id, h.bot.id] })?.decision, 'deny');
   writeSearchPreference(h.store.db, 'owner', { strategy: 'priority', order: ['tavily', 'exa'] });
   assert.equal(h.decide({ principals: [h.parentBot.id, h.bot.id] })?.decision, 'deny');
   revokeRule(exaHostDeny);
 
   const genericDeny = denyRule();
-  const attenuatedUnderGeneric = attenuate(
-    { policy: h.policy, owns: () => true },
-    {
-      runId: 'run-parent-2',
-      rootRunId: 'root-2',
-      account: 'owner',
-      botId: h.parentBot.id,
-      principals: [h.parentBot.id],
-      tools: ['web_search', 'datetime'],
-    },
-    { kind: 'teammate', childBotId: h.bot.id },
-  );
-  assert.equal(Object.hasOwn(attenuatedUnderGeneric.tools, 'web_search'), false);
+  assert.equal(Object.hasOwn(delegate('generic-deny').tools, 'web_search'), false);
   writeSearchPreference(h.store.db, 'owner', { strategy: 'priority', order: ['exa'] });
   assert.equal(h.decide()?.decision, 'deny');
   revokeRule(genericDeny);
@@ -460,12 +544,15 @@ test('per-provider denies isolate single-provider routes, block two-provider rou
       'INSERT INTO search_routing_preferences(account, strategy, provider_order, updated) VALUES (?, ?, ?, ?) ON CONFLICT(account) DO UPDATE SET provider_order = excluded.provider_order',
     )
     .run('owner', 'priority', 'not-valid-json', Date.now());
+  assert.equal(Object.hasOwn(delegate('corrupt').tools, 'web_search'), false);
   assert.equal(h.decide()?.decision, 'deny');
   assert.equal(h.decide({ args: { query: 'coffee', source: 'reddit' } })?.decision, 'allow');
   assert.equal(
     h.decide({ name: 'web_read', args: { url: 'https://example.com/' } })?.decision,
     'ask',
   );
+  assert.equal(h.usageCount(), 0);
+  assert.equal(h.auditCount(), 0);
 });
 
 test('settleUnneededCards respects per-provider denies, explicit routes, generic denies, and corrupt preferences', (t) => {

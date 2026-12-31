@@ -3,12 +3,12 @@ import { WORKSPACE_OWNER } from '../access/index.ts';
 import { UNATTENDED_CARD_WINDOW_MS } from '../store/index.ts';
 import {
   DEFAULT_SEARCH_PROVIDER,
-  EXA_API_BASE,
   SearchPreferenceError,
   isPublicLookupTool,
   readSearchPreference,
   searchProvider,
 } from '../tools/index.ts';
+import type { SearchRoutingPreferenceValue } from '../tools/index.ts';
 import type { TrustDecision } from '../trust/index.ts';
 import { hash, toolCallKey } from './call-key.ts';
 import { applyHomeOrPublicExemption } from './home-read-exemption.ts';
@@ -23,13 +23,15 @@ import type { Policy } from './policy.ts';
 import { toolSubject } from './tool-subject.ts';
 import type { Crossing, ToolArgs } from './tool-sinks.ts';
 
-type SearchProviderId = 'tavily' | 'exa';
+type SearchProviderId = SearchRoutingPreferenceValue['order'][number];
+type SearchStrategy = SearchRoutingPreferenceValue['strategy'];
 type ResolvedSearchProvider = {
   readonly provider: SearchProviderId;
   readonly hostname: string;
 };
 type ExplicitSearchRoute = {
   readonly kind: 'explicit';
+  readonly strategy: SearchStrategy;
   readonly providers: readonly ResolvedSearchProvider[];
   readonly hosts: readonly string[];
 };
@@ -85,11 +87,10 @@ type ExplicitSearchCallInput = Pick<
   | 'cardless'
 >;
 
-const PROVIDER_HOST: Readonly<Record<SearchProviderId, string>> = Object.freeze({
-  tavily: new URL(searchProvider(DEFAULT_SEARCH_PROVIDER)?.base ?? 'https://api.tavily.com')
-    .hostname,
-  exa: new URL(EXA_API_BASE).hostname,
-});
+function resolveRegistryProvider(provider: SearchProviderId): ResolvedSearchProvider | null {
+  const spec = searchProvider(provider);
+  return spec ? { provider, hostname: new URL(spec.base).hostname } : null;
+}
 
 export function isPublicWebSearch(name: string, args: ToolArgs | null | undefined): boolean {
   return name === 'web_search' && args?.source === undefined;
@@ -109,14 +110,20 @@ export function resolveSearchRoute(db: DatabaseSync, account: string): ResolvedS
     };
   }
   if (preference === null) {
-    return { kind: 'default', provider: { provider: 'tavily', hostname: PROVIDER_HOST.tavily } };
+    const fallback = resolveRegistryProvider(DEFAULT_SEARCH_PROVIDER);
+    return fallback
+      ? { kind: 'default', provider: fallback }
+      : { kind: 'corrupt', reason: 'Default search provider is unavailable.' };
   }
-  const providers = preference.order.map((provider) => ({
-    provider,
-    hostname: PROVIDER_HOST[provider],
-  }));
+  const providers: ResolvedSearchProvider[] = [];
+  for (const id of preference.order) {
+    const resolved = resolveRegistryProvider(id);
+    if (!resolved) return { kind: 'corrupt', reason: 'Unknown search provider route.' };
+    providers.push(resolved);
+  }
   return {
     kind: 'explicit',
+    strategy: preference.strategy,
     providers,
     hosts: providers.map((entry) => entry.hostname),
   };
@@ -132,7 +139,8 @@ export function searchCallKey(
   return hash({
     base,
     searchRoute: {
-      hosts: [...route.hosts].sort(),
+      strategy: route.strategy,
+      order: route.providers.map((entry) => entry.provider),
       methods: ['POST'],
       path: '/search',
     },
@@ -155,24 +163,47 @@ export function explicitRouteCrossing(
   };
 }
 
-export function decideSearchProviderRules(
-  policy: Policy,
-  provider: ResolvedSearchProvider,
+export function decideSearchRouteRule(
+  policy: Pick<Policy, 'decide'>,
+  providers: readonly ResolvedSearchProvider[],
   principals: string[],
 ): SearchRuleRefusal | null {
-  for (const resource of [provider.provider, provider.hostname]) {
-    const ruled = policy.decide({ action: 'web_read', resource }, principals);
-    if (ruled.decision !== 'allow') {
-      return {
+  let ask: SearchRuleRefusal | null = null;
+  for (const provider of providers) {
+    for (const resource of [provider.provider, provider.hostname]) {
+      const ruled = policy.decide({ action: 'web_read', resource }, principals);
+      if (ruled.decision === 'allow') continue;
+      const refusal: SearchRuleRefusal = {
         decision: ruled.decision,
         reason: ruled.reason,
         ruleId: ruled.ruleId ?? null,
         destination: provider.hostname,
         capabilityId: null,
       };
+      if (refusal.decision === 'deny') return refusal;
+      ask ??= refusal;
     }
   }
-  return null;
+  return ask;
+}
+
+export function decideWebSearchAttenuation(
+  policy: Pick<Policy, 'decide'>,
+  account: string,
+  principals: string[],
+  db?: DatabaseSync,
+): RuleDecision {
+  let providers: readonly ResolvedSearchProvider[];
+  if (db) {
+    const route = resolveSearchRoute(db, account);
+    if (route.kind === 'corrupt') return 'deny';
+    providers = route.kind === 'explicit' ? route.providers : [route.provider];
+  } else {
+    const fallback = resolveRegistryProvider(DEFAULT_SEARCH_PROVIDER);
+    if (!fallback) return 'deny';
+    providers = [fallback];
+  }
+  return decideSearchRouteRule(policy, providers, principals)?.decision ?? 'allow';
 }
 
 export function evaluateExplicitSearchRoute(
@@ -180,18 +211,14 @@ export function evaluateExplicitSearchRoute(
   input: ExplicitSearchInput,
 ): ExplicitSearchEvaluation {
   const hosts = input.providers.map((entry) => entry.hostname);
-  let ruleAsk: SearchRuleRefusal | null = null;
+  const ruled = decideSearchRouteRule(policy, input.providers, input.principals);
+  if (ruled?.decision === 'deny') return { kind: 'rule', result: ruled };
+
   let crossingAsk: (TrustDecision & { hosts: string[] }) | null = null;
   let firstAllow: (TrustDecision & { hosts: string[] }) | null = null;
   let usedCapability = false;
 
   for (const provider of input.providers) {
-    const ruled = decideSearchProviderRules(policy, provider, input.principals);
-    if (ruled) {
-      if (ruled.decision === 'deny') return { kind: 'rule', result: ruled };
-      ruleAsk ??= ruled;
-      continue;
-    }
     const crossing = explicitRouteCrossing([provider.hostname], input.rootRunId);
     const subject = toolSubject(
       {
@@ -226,7 +253,7 @@ export function evaluateExplicitSearchRoute(
     }
   }
 
-  if (ruleAsk) return { kind: 'rule', result: ruleAsk };
+  if (ruled) return { kind: 'rule', result: ruled };
   const crossing = explicitRouteCrossing(hosts, input.rootRunId);
   const destination = hosts.length === 1 ? (hosts[0] ?? null) : [...hosts];
   if (crossingAsk) {
@@ -263,7 +290,7 @@ export function decideSearchToolCall(policy: Policy, input: ExplicitSearchCallIn
     return { decision: 'deny', reason: route.reason, capabilityId: null };
   }
   if (route.kind === 'default') {
-    return decideSearchProviderRules(policy, route.provider, input.principals);
+    return decideSearchRouteRule(policy, [route.provider], input.principals);
   }
   const {
     args,
