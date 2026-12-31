@@ -123,14 +123,15 @@
       "sourceFiles": [
         "server/tools/web-search.ts",
         "server/tools/exa-search.ts",
+        "server/tools/exa-provider.ts",
         "server/tools/treg.ts",
         "server/tools/web-search-settings.ts",
         "server/spend/personal-spend-holds.ts"
       ],
-      "operations": "Tavily /usage key check; POST /search; optional Exa POST /search, Treg GET /auth/me and POST /call/{endpoint}:free",
-      "credentialSource": "encrypted Tavily and Treg keys per account, server Exa key",
-      "policyOwner": "search-registry.ts; web-search.ts policy; server account scope",
-      "usageOwner": "web-search.ts caps/reservation/cache/cost record for Tavily, free endpoints only for Treg",
+      "operations": "Tavily GET /usage key check and POST /search (api.tavily.com); Exa POST /search (api.exa.ai) for host or per-account searches with no remote key-validation probe; Treg GET /auth/me and POST /call/{endpoint}:free (treg.to)",
+      "credentialSource": "encrypted Tavily and Treg keys per account (Tavily falls back to workspace owner while household sharing is enabled); optional host BOTROOM_EXA_API_KEY and per-account Exa key adapter via exa-provider.ts (no household sharing)",
+      "policyOwner": "search-registry.ts; tool-sinks.ts static hosts (api.tavily.com, api.exa.ai, optional home Firecrawl; treg.to for Treg); effects.ts web_read; web-search.ts account scope",
+      "usageOwner": "web-search.ts caps/reservation/cache/cost record for Tavily ($8/1k basic); Exa Auto $7/1k (account-key spend/routing integration pending); free endpoints only for Treg",
       "migrationOwner": "legacy (not migrated)",
       "releaseSlice": "11",
       "status": "inventory; not migrated"
@@ -758,13 +759,13 @@
     {
       "family": "search",
       "source": "server/tools/exa-search.ts",
-      "line": 68,
+      "line": 279,
       "call": "fetch = (...args) => globalThis.fetch(...args),"
     },
     {
       "family": "search",
       "source": "server/tools/exa-search.ts",
-      "line": 104,
+      "line": 326,
       "call": "response = await this.#fetch(`${this.#base}/search`, {"
     },
     {
