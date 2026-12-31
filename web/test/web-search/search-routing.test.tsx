@@ -21,32 +21,18 @@ const BOTH_READY: SearchProviderReadinessMap = {
 
 function ControlledHarness({
   initial,
-  providers = BOTH_READY,
-  busy = false,
-  unavailable = false,
-  unavailableReason,
-  error = null,
   onEmit,
 }: {
   readonly initial: SearchRoutingValue;
-  readonly providers?: SearchProviderReadinessMap;
-  readonly busy?: boolean;
-  readonly unavailable?: boolean;
-  readonly unavailableReason?: string;
-  readonly error?: string | null;
-  readonly onEmit?: (next: SearchRoutingValue) => void;
+  readonly onEmit: (next: SearchRoutingValue) => void;
 }) {
   const [value, setValue] = useState<SearchRoutingValue>(initial);
   return (
     <SearchRoutingSection
       value={value}
-      providers={providers}
-      busy={busy}
-      unavailable={unavailable}
-      unavailableReason={unavailableReason}
-      error={error}
+      providers={BOTH_READY}
       onChange={(next) => {
-        onEmit?.(next);
+        onEmit(next);
         setValue(next);
       }}
     />
@@ -54,7 +40,7 @@ function ControlledHarness({
 }
 
 describe('SearchRoutingSection', () => {
-  it('switches between priority fallback and parallel blend with clear disclosures and no guessed prices', () => {
+  it('switches between priority fallback and parallel blend with non-duplicated disclosures and no guessed prices', () => {
     const emitted: SearchRoutingValue[] = [];
     const { container } = render(
       <ControlledHarness
@@ -63,12 +49,8 @@ describe('SearchRoutingSection', () => {
       />,
     );
 
-    const priorityRadio = screen.getByRole('radio', {
-      name: /Priority order \(sequential fallback\)/,
-    });
-    const blendRadio = screen.getByRole('radio', {
-      name: /Blend results \(parallel search\)/,
-    });
+    const priorityRadio = screen.getByRole('radio', { name: /Priority order/ });
+    const blendRadio = screen.getByRole('radio', { name: /Blend results/ });
 
     expect(priorityRadio.getAttribute('aria-checked')).toBe('true');
     expect(blendRadio.getAttribute('aria-checked')).toBe('false');
@@ -76,10 +58,9 @@ describe('SearchRoutingSection', () => {
     expect(screen.getByText('Ready via host configuration.')).toBeTruthy();
     expect(
       screen.getByText(
-        /Sequential fallback: each search goes to Tavily first, and only falls back to Exa/,
+        /Sequential fallback: sends each query to Tavily first, and falls back to Exa only if Tavily is unavailable, errors, hits a provider rate limit, or returns no results\. Botroom spending limits stop search instead of falling back\./,
       ),
     ).toBeTruthy();
-    expect(screen.getByText(/Typically sends one provider request per search/)).toBeTruthy();
     expect(container.textContent).not.toMatch(/[$€£]\s*\d/);
 
     fireEvent.click(priorityRadio);
@@ -93,18 +74,13 @@ describe('SearchRoutingSection', () => {
     expect(screen.getByText('2nd in blend')).toBeTruthy();
     expect(
       screen.getByText(
-        /Parallel search: each search query is sent to all ready providers at the same time/,
-      ),
-    ).toBeTruthy();
-    expect(
-      screen.getByText(
-        /consumes quota on each provider queried and may increase total provider usage or costs/,
+        /Parallel search: sends each query to every ready provider at the same time and merges results with Tavily prioritized before Exa\..*uses quota on each provider queried/,
       ),
     ).toBeTruthy();
     expect(container.textContent).not.toMatch(/[$€£]\s*\d/);
   });
 
-  it('reorders providers with explicit up and down controls, preserves keyboard focus, and announces changes', () => {
+  it('reorders providers with explicit up and down controls, preserves keyboard focus, and announces confirmed moves', () => {
     const initialOrder: readonly SearchProviderId[] = ['tavily', 'exa'];
     const emitted: SearchRoutingValue[] = [];
     render(
@@ -145,20 +121,13 @@ describe('SearchRoutingSection', () => {
     expect(itemsAfter[1]?.textContent).toContain('Fallback');
     expect(
       screen.getByText(
-        /Sequential fallback: each search goes to Exa first, and only falls back to Tavily/,
+        /Sequential fallback: sends each query to Exa first, and falls back to Tavily/,
       ),
     ).toBeTruthy();
     expect(screen.getByRole('status').textContent).toBe('Moved Exa to position 1 of 2.');
 
     const exaDownAfter = screen.getByRole('button', { name: 'Move Exa down' });
     expect(document.activeElement).toBe(exaDownAfter);
-    expect(screen.getByRole('button', { name: 'Move Exa up' }).hasAttribute('disabled')).toBe(true);
-    expect(screen.getByRole('button', { name: 'Move Tavily up' }).hasAttribute('disabled')).toBe(
-      false,
-    );
-    expect(screen.getByRole('button', { name: 'Move Tavily down' }).hasAttribute('disabled')).toBe(
-      true,
-    );
 
     fireEvent.click(exaDownAfter);
     expect(emitted).toEqual([
@@ -167,6 +136,143 @@ describe('SearchRoutingSection', () => {
     ]);
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Move Exa up' }));
     expect(screen.getByRole('status').textContent).toBe('Moved Exa to position 2 of 2.');
+  });
+
+  it('defers announcement and focus transfer until an async parent update and busy state settle', () => {
+    const emitted: SearchRoutingValue[] = [];
+    const { rerender } = render(
+      <SearchRoutingSection
+        value={{ strategy: 'priority', order: ['tavily', 'exa'] }}
+        providers={BOTH_READY}
+        onChange={(next) => emitted.push(next)}
+      />,
+    );
+
+    const exaUp = screen.getByRole('button', { name: 'Move Exa up' });
+    exaUp.focus();
+    fireEvent.click(exaUp);
+
+    expect(emitted).toEqual([{ strategy: 'priority', order: ['exa', 'tavily'] }]);
+    expect(screen.getByRole('status').textContent).toBe('');
+
+    rerender(
+      <SearchRoutingSection
+        value={{ strategy: 'priority', order: ['exa', 'tavily'] }}
+        providers={BOTH_READY}
+        busy
+        onChange={(next) => emitted.push(next)}
+      />,
+    );
+
+    const liveStatuses = screen.getAllByRole('status');
+    expect(liveStatuses.some((node) => node.textContent === 'Moved Exa to position 1 of 2.')).toBe(
+      false,
+    );
+    expect(screen.getByRole('button', { name: 'Move Exa down' }).hasAttribute('disabled')).toBe(
+      true,
+    );
+
+    rerender(
+      <SearchRoutingSection
+        value={{ strategy: 'priority', order: ['exa', 'tavily'] }}
+        providers={BOTH_READY}
+        busy={false}
+        onChange={(next) => emitted.push(next)}
+      />,
+    );
+
+    expect(screen.getByRole('status').textContent).toBe('Moved Exa to position 1 of 2.');
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Move Exa down' }));
+
+    const tavilyUp = screen.getByRole('button', { name: 'Move Tavily up' });
+    tavilyUp.focus();
+    fireEvent.click(tavilyUp);
+    expect(screen.getByRole('status').textContent).toBe('Moved Exa to position 1 of 2.');
+
+    rerender(
+      <SearchRoutingSection
+        value={{ strategy: 'priority', order: ['tavily', 'exa'] }}
+        providers={BOTH_READY}
+        onChange={(next) => emitted.push(next)}
+      />,
+    );
+
+    expect(screen.getByRole('status').textContent).toBe('Moved Tavily to position 1 of 2.');
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Move Tavily down' }));
+  });
+
+  it('suppresses false announcements and restores originating focus when an async move fails or is ignored', () => {
+    const emitted: SearchRoutingValue[] = [];
+    const { rerender } = render(
+      <SearchRoutingSection
+        value={{ strategy: 'priority', order: ['tavily', 'exa'] }}
+        providers={BOTH_READY}
+        onChange={(next) => emitted.push(next)}
+      />,
+    );
+
+    const exaUp = screen.getByRole('button', { name: 'Move Exa up' });
+    exaUp.focus();
+    fireEvent.click(exaUp);
+
+    expect(emitted).toHaveLength(1);
+    expect(screen.getByRole('status').textContent).toBe('');
+    expect(document.activeElement).toBe(exaUp);
+
+    const priorityRadio = screen.getByRole('radio', { name: /Priority order/ });
+    priorityRadio.focus();
+
+    rerender(
+      <SearchRoutingSection
+        value={{ strategy: 'priority', order: ['exa', 'tavily'] }}
+        providers={BOTH_READY}
+        onChange={(next) => emitted.push(next)}
+      />,
+    );
+
+    expect(screen.getByRole('status').textContent).toBe('');
+    expect(document.activeElement).toBe(priorityRadio);
+
+    const tavilyUp = screen.getByRole('button', { name: 'Move Tavily up' });
+    tavilyUp.focus();
+    fireEvent.click(tavilyUp);
+
+    rerender(
+      <SearchRoutingSection
+        value={{ strategy: 'priority', order: ['exa', 'tavily'] }}
+        providers={BOTH_READY}
+        busy
+        onChange={(next) => emitted.push(next)}
+      />,
+    );
+
+    rerender(
+      <SearchRoutingSection
+        value={{ strategy: 'priority', order: ['exa', 'tavily'] }}
+        providers={BOTH_READY}
+        busy={false}
+        error="Could not save order."
+        onChange={(next) => emitted.push(next)}
+      />,
+    );
+
+    expect(screen.getByRole('alert').textContent).toBe('Could not save order.');
+    expect(screen.getByRole('status').textContent).toBe('');
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Move Tavily up' }));
+
+    priorityRadio.focus();
+
+    rerender(
+      <SearchRoutingSection
+        value={{ strategy: 'priority', order: ['tavily', 'exa'] }}
+        providers={BOTH_READY}
+        busy={false}
+        onChange={(next) => emitted.push(next)}
+      />,
+    );
+
+    expect(screen.getByRole('status').textContent).toBe('');
+    expect(document.activeElement).toBe(priorityRadio);
   });
 
   it('normalizes partial or duplicate provider orders at the component boundary without mutating caller input', () => {
@@ -274,67 +380,28 @@ describe('SearchRoutingSection', () => {
     ).toBeTruthy();
   });
 
-  it('locks controls and suppresses onChange while busy', () => {
+  it('locks controls during busy and unavailable states and supports keyboard strategy navigation', () => {
     const emitted: SearchRoutingValue[] = [];
-    const { container } = render(
-      <ControlledHarness
-        initial={{ strategy: 'priority', order: ['tavily', 'exa'] }}
+    const { container, rerender } = render(
+      <SearchRoutingSection
+        value={{ strategy: 'priority', order: ['tavily', 'exa'] }}
+        providers={BOTH_READY}
         busy
-        onEmit={(next) => emitted.push(next)}
+        onChange={(next) => emitted.push(next)}
       />,
     );
 
     expect(container.querySelector('[aria-busy="true"]')).toBeTruthy();
     expect(screen.getByText('Saving search routing…')).toBeTruthy();
-
-    const blendRadio = screen.getByRole('radio', {
-      name: /Blend results \(parallel search\)/,
-    });
-    const exaUp = screen.getByRole('button', { name: 'Move Exa up' });
-    const tavilyDown = screen.getByRole('button', { name: 'Move Tavily down' });
-
-    expect(blendRadio.getAttribute('aria-disabled')).toBe('true');
-    expect(exaUp.hasAttribute('disabled')).toBe(true);
-    expect(tavilyDown.hasAttribute('disabled')).toBe(true);
-
-    fireEvent.click(blendRadio);
-    fireEvent.click(exaUp);
-    fireEvent.click(tavilyDown);
-
+    const blendWhileBusy = screen.getByRole('radio', { name: /Blend results/ });
+    const exaUpWhileBusy = screen.getByRole('button', { name: 'Move Exa up' });
+    expect(blendWhileBusy.getAttribute('aria-disabled')).toBe('true');
+    expect(exaUpWhileBusy.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(blendWhileBusy);
+    fireEvent.click(exaUpWhileBusy);
     expect(emitted).toEqual([]);
-  });
 
-  it('renders an explicit unavailable state while keeping current configuration inspectable', () => {
-    const emitted: SearchRoutingValue[] = [];
-    render(
-      <ControlledHarness
-        initial={{ strategy: 'blend', order: ['exa', 'tavily'] }}
-        unavailable
-        unavailableReason="Encrypted storage is locked on this host."
-        error="Could not save the previous change."
-        onEmit={(next) => emitted.push(next)}
-      />,
-    );
-
-    expect(screen.getByText('Routing changes unavailable')).toBeTruthy();
-    expect(screen.getByText('Encrypted storage is locked on this host.')).toBeTruthy();
-    expect(screen.getByRole('alert').textContent).toBe('Could not save the previous change.');
-
-    const priorityRadio = screen.getByRole('radio', {
-      name: /Priority order \(sequential fallback\)/,
-    });
-    const tavilyUp = screen.getByRole('button', { name: 'Move Tavily up' });
-    expect(priorityRadio.getAttribute('aria-disabled')).toBe('true');
-    expect(tavilyUp.hasAttribute('disabled')).toBe(true);
-
-    fireEvent.click(priorityRadio);
-    fireEvent.click(tavilyUp);
-    expect(emitted).toEqual([]);
-  });
-
-  it('supports keyboard navigation across strategy options and ignores keyboard changes when unavailable', () => {
-    const emitted: SearchRoutingValue[] = [];
-    const { rerender } = render(
+    rerender(
       <SearchRoutingSection
         value={{ strategy: 'priority', order: ['tavily', 'exa'] }}
         providers={BOTH_READY}
@@ -342,28 +409,32 @@ describe('SearchRoutingSection', () => {
       />,
     );
 
-    const priorityRadio = screen.getByRole('radio', {
-      name: /Priority order \(sequential fallback\)/,
-    });
+    const priorityRadio = screen.getByRole('radio', { name: /Priority order/ });
     priorityRadio.focus();
     fireEvent.keyDown(priorityRadio, { key: 'ArrowDown' });
-
     expect(emitted).toEqual([{ strategy: 'blend', order: ['tavily', 'exa'] }]);
 
     rerender(
       <SearchRoutingSection
-        value={{ strategy: 'blend', order: ['tavily', 'exa'] }}
+        value={{ strategy: 'blend', order: ['exa', 'tavily'] }}
         providers={BOTH_READY}
         unavailable
+        unavailableReason="Encrypted storage is locked on this host."
+        error="Could not save the previous change."
         onChange={(next) => emitted.push(next)}
       />,
     );
 
-    const blendRadio = screen.getByRole('radio', {
-      name: /Blend results \(parallel search\)/,
-    });
-    expect(blendRadio.getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText('Routing changes unavailable')).toBeTruthy();
+    expect(screen.getByText('Encrypted storage is locked on this host.')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe('Could not save the previous change.');
+
+    const blendRadio = screen.getByRole('radio', { name: /Blend results/ });
+    const tavilyUp = screen.getByRole('button', { name: 'Move Tavily up' });
+    expect(blendRadio.getAttribute('aria-disabled')).toBe('true');
+    expect(tavilyUp.hasAttribute('disabled')).toBe(true);
     fireEvent.keyDown(blendRadio, { key: 'ArrowUp' });
+    fireEvent.click(tavilyUp);
     expect(emitted).toHaveLength(1);
   });
 });

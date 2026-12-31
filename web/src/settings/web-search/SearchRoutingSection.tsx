@@ -29,15 +29,13 @@ type StrategyOption = {
 const STRATEGY_OPTIONS: readonly StrategyOption[] = [
   {
     value: 'priority',
-    title: 'Priority order (sequential fallback)',
-    description:
-      'Send each query to your top provider first. Only query the next provider if the first is unavailable, fails, reaches a limit, or returns no results.',
+    title: 'Priority order',
+    description: 'Try providers sequentially in the order below.',
   },
   {
     value: 'blend',
-    title: 'Blend results (parallel search)',
-    description:
-      'Send each query to every ready provider in parallel and merge results in your chosen order. Uses quota on each provider queried.',
+    title: 'Blend results',
+    description: 'Query ready providers in parallel and merge results.',
   },
 ];
 
@@ -102,7 +100,7 @@ export function SearchRoutingSection({
             help={unavailableReason}
           />
         )}
-        <FieldSet disabled={disabled} className="gap-2.5 px-3.5 py-3">
+        <FieldSet className="gap-2.5 px-3.5 py-3">
           <FieldLegend variant="label" className="mb-0 text-sm font-medium text-foreground">
             Search strategy
           </FieldLegend>
@@ -118,7 +116,7 @@ export function SearchRoutingSection({
               return (
                 <FieldLabel key={option.value} htmlFor={optionId}>
                   <Field orientation="horizontal">
-                    <RadioGroupItem id={optionId} value={option.value} disabled={disabled} />
+                    <RadioGroupItem id={optionId} value={option.value} />
                     <FieldContent>
                       <FieldTitle>{option.title}</FieldTitle>
                       <FieldDescription>{option.description}</FieldDescription>
@@ -143,8 +141,7 @@ export function SearchRoutingSection({
         />
       </Group>
       <div className="flex flex-col gap-1.5">
-        <Help>{disclosure.execution}</Help>
-        <Help>{disclosure.cost}</Help>
+        <Help>{disclosure.summary}</Help>
         {disclosure.readinessNote && <Help>{disclosure.readinessNote}</Help>}
         <Help>
           Search words are sent only to the queried provider(s). Returned page text is treated as

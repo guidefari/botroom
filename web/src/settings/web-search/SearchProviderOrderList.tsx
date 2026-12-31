@@ -6,25 +6,36 @@ import { Row, StatusDot } from '@/forms';
 import {
   describeProviderReadiness,
   providerLabel,
-  providerRoleBadge,
-  type NormalizedProviderOrder,
   type SearchProviderId,
   type SearchProviderReadinessMap,
   type SearchStrategy,
 } from './search-routing-model';
 
-type FocusTarget = {
-  readonly providerId: SearchProviderId;
-  readonly direction: 'up' | 'down';
+type PendingMove = {
+  readonly message: string;
+  readonly previousSignature: string;
+  readonly expectedSignature: string;
+  readonly originKey: string;
+  readonly nextKey: string;
+  readonly sawBusy: boolean;
 };
 
 type SearchProviderOrderListProps = {
   readonly strategy: SearchStrategy;
-  readonly order: NormalizedProviderOrder;
+  readonly order: readonly SearchProviderId[];
   readonly providers: SearchProviderReadinessMap;
-  readonly onChange: (order: NormalizedProviderOrder) => void;
+  readonly onChange: (order: readonly SearchProviderId[]) => void;
   readonly disabled: boolean;
 };
+
+function providerRoleBadge(strategy: SearchStrategy, index: number): string {
+  switch (strategy) {
+    case 'priority':
+      return index === 0 ? 'Primary' : 'Fallback';
+    case 'blend':
+      return index === 0 ? '1st in blend' : '2nd in blend';
+  }
+}
 
 export function SearchProviderOrderList({
   strategy,
@@ -33,20 +44,51 @@ export function SearchProviderOrderList({
   onChange,
   disabled,
 }: SearchProviderOrderListProps) {
-  const orderSignature = `${order[0]},${order[1]}`;
+  const orderSignature = order.join(',');
   const [announcement, setAnnouncement] = useState('');
   const buttonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
-  const pendingFocusRef = useRef<FocusTarget | null>(null);
+  const pendingMoveRef = useRef<PendingMove | null>(null);
 
   useEffect(() => {
-    const target = pendingFocusRef.current;
-    if (!target) return;
-    pendingFocusRef.current = null;
-    const node = buttonRefs.current.get(`${target.providerId}:${target.direction}`);
-    if (node && !node.disabled) {
-      node.focus();
+    const pending = pendingMoveRef.current;
+    if (!pending) return;
+
+    if (disabled) {
+      if (!pending.sawBusy) {
+        pendingMoveRef.current = { ...pending, sawBusy: true };
+      }
+      return;
     }
-  }, [orderSignature]);
+
+    const originNode = buttonRefs.current.get(pending.originKey);
+    const nextNode = buttonRefs.current.get(pending.nextKey);
+    const active = document.activeElement;
+    const focusStillOwned =
+      active === null || active === document.body || active === originNode || active === nextNode;
+
+    if (orderSignature === pending.expectedSignature) {
+      pendingMoveRef.current = null;
+      if (!pending.sawBusy && !focusStillOwned) return;
+      setAnnouncement(pending.message);
+      if (focusStillOwned && nextNode && !nextNode.disabled) {
+        nextNode.focus();
+      }
+      return;
+    }
+
+    if (pending.sawBusy || orderSignature !== pending.previousSignature) {
+      pendingMoveRef.current = null;
+      if (
+        pending.sawBusy &&
+        orderSignature === pending.previousSignature &&
+        focusStillOwned &&
+        originNode &&
+        !originNode.disabled
+      ) {
+        originNode.focus();
+      }
+    }
+  }, [orderSignature, disabled]);
 
   const registerButton =
     (providerId: SearchProviderId, direction: 'up' | 'down') =>
@@ -61,16 +103,36 @@ export function SearchProviderOrderList({
 
   const handleMove = (providerId: SearchProviderId, index: number, direction: 'up' | 'down') => {
     if (disabled) return;
-    const canSwap = (direction === 'up' && index === 1) || (direction === 'down' && index === 0);
-    if (!canSwap) return;
-    const nextIndex = direction === 'up' ? 0 : 1;
-    pendingFocusRef.current = {
-      providerId,
-      direction: nextIndex === 0 ? 'down' : 'up',
-    };
+    const targetIndex = direction === 'up' ? index - 1 : index + 1;
+    if (targetIndex < 0 || targetIndex >= order.length) return;
+    const currentItem = order[index];
+    const targetItem = order[targetIndex];
+    if (currentItem === undefined || targetItem === undefined) return;
+
+    const nextOrder = order.map((item, itemIndex) => {
+      if (itemIndex === index) return targetItem;
+      if (itemIndex === targetIndex) return currentItem;
+      return item;
+    });
+
+    let nextDirection: 'up' | 'down' = direction;
+    if (targetIndex === 0) {
+      nextDirection = 'down';
+    } else if (targetIndex === order.length - 1) {
+      nextDirection = 'up';
+    }
+
     const label = providerLabel(providerId, providers);
-    setAnnouncement(`Moved ${label} to position ${nextIndex + 1} of 2.`);
-    onChange([order[1], order[0]]);
+    pendingMoveRef.current = {
+      message: `Moved ${label} to position ${targetIndex + 1} of ${nextOrder.length}.`,
+      previousSignature: orderSignature,
+      expectedSignature: nextOrder.join(','),
+      originKey: `${providerId}:${direction}`,
+      nextKey: `${providerId}:${nextDirection}`,
+      sawBusy: false,
+    };
+
+    onChange(nextOrder);
   };
 
   return (

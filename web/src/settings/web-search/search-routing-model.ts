@@ -9,8 +9,6 @@ export type SearchRoutingValue = {
   readonly order: readonly SearchProviderId[];
 };
 
-export type NormalizedProviderOrder = readonly [SearchProviderId, SearchProviderId];
-
 export type ProviderReadinessSource = 'personal' | 'household' | 'environment';
 
 export type ProviderReadiness =
@@ -49,7 +47,7 @@ const SAFE_LAST4_PATTERN = /^[A-Za-z0-9·•*_-]{1,4}$/;
 
 export function normalizeProviderOrder(
   order: readonly SearchProviderId[],
-): NormalizedProviderOrder {
+): readonly [SearchProviderId, SearchProviderId] {
   for (const id of order) {
     if (id === 'exa') return ['exa', 'tavily'];
     if (id === 'tavily') return ['tavily', 'exa'];
@@ -63,31 +61,20 @@ export function providerLabel(id: SearchProviderId, providers: SearchProviderRea
   return DEFAULT_PROVIDER_LABELS[id];
 }
 
-function appendDetail(base: string, detail: string | undefined): string {
-  const trimmed = detail?.trim();
-  if (!trimmed) return base;
-  return `${base} ${trimmed}`;
-}
-
 function readySummary(
   source: ProviderReadinessSource | undefined,
   last4: string | null | undefined,
-  detail: string | undefined,
 ): string {
   const trimmedLast4 = last4?.trim() ?? '';
   const safeLast4 = SAFE_LAST4_PATTERN.test(trimmedLast4) ? trimmedLast4 : null;
   switch (source) {
     case 'household':
-      return appendDetail('Ready using the household shared key.', detail);
+      return 'Ready using the household shared key.';
     case 'environment':
-      return appendDetail('Ready via host configuration.', detail);
+      return 'Ready via host configuration.';
     case 'personal':
-    case undefined: {
-      const base = safeLast4
-        ? `Ready. Key ending ${safeLast4}.`
-        : 'Ready to search with your saved key.';
-      return appendDetail(base, detail);
-    }
+    case undefined:
+      return safeLast4 ? `Ready. Key ending ${safeLast4}.` : 'Ready to search with your saved key.';
   }
 }
 
@@ -96,53 +83,47 @@ export function describeProviderReadiness(readiness: ProviderReadiness): {
   readonly badgeLabel: string;
   readonly summary: string;
 } {
+  let tone: Tone;
+  let badgeLabel: string;
+  let baseSummary: string;
+
   switch (readiness.state) {
     case 'ready':
-      return {
-        tone: 'online',
-        badgeLabel: 'Ready',
-        summary: readySummary(readiness.source, readiness.last4, readiness.detail),
-      };
+      tone = 'online';
+      badgeLabel = 'Ready';
+      baseSummary = readySummary(readiness.source, readiness.last4);
+      break;
     case 'missing_key':
-      return {
-        tone: 'off',
-        badgeLabel: 'Not configured',
-        summary: appendDetail('Add a key to use this provider.', readiness.detail),
-      };
+      tone = 'off';
+      badgeLabel = 'Not configured';
+      baseSummary = 'Add a key to use this provider.';
+      break;
     case 'unreadable_key':
-      return {
-        tone: 'attention',
-        badgeLabel: 'Needs attention',
-        summary: appendDetail(
-          'Saved key can’t be read. Replace or remove it to use this provider.',
-          readiness.detail,
-        ),
-      };
+      tone = 'attention';
+      badgeLabel = 'Needs attention';
+      baseSummary = 'Saved key can’t be read. Replace or remove it to use this provider.';
+      break;
     case 'unavailable':
-      return {
-        tone: 'offline',
-        badgeLabel: 'Unavailable',
-        summary: appendDetail('Unavailable right now; skipped during search.', readiness.detail),
-      };
+      tone = 'offline';
+      badgeLabel = 'Unavailable';
+      baseSummary = 'Unavailable right now; skipped during search.';
+      break;
   }
-}
 
-export function providerRoleBadge(strategy: SearchStrategy, index: number): string {
-  switch (strategy) {
-    case 'priority':
-      return index === 0 ? 'Primary' : 'Fallback';
-    case 'blend':
-      return index === 0 ? '1st in blend' : '2nd in blend';
-  }
+  const detail = readiness.detail?.trim();
+  return {
+    tone,
+    badgeLabel,
+    summary: detail ? `${baseSummary} ${detail}` : baseSummary,
+  };
 }
 
 export function describeStrategyDisclosure(
   strategy: SearchStrategy,
-  order: NormalizedProviderOrder,
+  order: readonly [SearchProviderId, SearchProviderId],
   providers: SearchProviderReadinessMap,
 ): {
-  readonly execution: string;
-  readonly cost: string;
+  readonly summary: string;
   readonly readinessNote: string | null;
 } {
   const [firstId, secondId] = order;
@@ -167,14 +148,12 @@ export function describeStrategyDisclosure(
   switch (strategy) {
     case 'priority':
       return {
-        execution: `Sequential fallback: each search goes to ${firstLabel} first, and only falls back to ${secondLabel} if ${firstLabel} is unavailable, errors, reaches its limit, or returns no results.`,
-        cost: 'Typically sends one provider request per search when your primary provider succeeds. Any usage limits or charges depend on each provider’s own plan and your configured keys.',
+        summary: `Sequential fallback: sends each query to ${firstLabel} first, and falls back to ${secondLabel} only if ${firstLabel} is unavailable, errors, hits a provider rate limit, or returns no results. Botroom spending limits stop search instead of falling back. Usually sends one provider request per search when the first provider succeeds; usage and charges depend on each provider’s own plan.`,
         readinessNote,
       };
     case 'blend':
       return {
-        execution: `Parallel search: each search query is sent to all ready providers at the same time and results are merged with ${firstLabel} prioritized before ${secondLabel}.`,
-        cost: 'Sending the same query to multiple providers in parallel consumes quota on each provider queried and may increase total provider usage or costs according to each provider’s own billing terms.',
+        summary: `Parallel search: sends each query to every ready provider at the same time and merges results with ${firstLabel} prioritized before ${secondLabel}. Querying multiple providers in parallel uses quota on each provider queried and may increase total usage or costs under each provider’s own billing terms.`,
         readinessNote,
       };
   }
