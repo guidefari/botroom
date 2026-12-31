@@ -47,7 +47,7 @@ export function prefetchSettingsSection(
       quiet(client.prefetchQuery(subscriptionQuery));
       quiet(client.prefetchQuery(openRouterQuery));
       quiet(client.prefetchQuery(customProvidersQuery));
-      quiet(client.prefetchQuery(webSearchQuery));
+      if (context) quiet(client.prefetchQuery(webSearchQuery(context)));
       quiet(client.prefetchQuery(voiceQuery));
       return;
     case 'general':
@@ -78,7 +78,7 @@ export function prefetchSettingsSection(
       return;
     case 'tools':
       quiet(client.prefetchQuery(accountsQuery));
-      quiet(client.prefetchQuery(webSearchQuery));
+      if (context) quiet(client.prefetchQuery(webSearchQuery(context)));
       quiet(client.prefetchQuery(homeAssistantQuery));
       quiet(client.prefetchQuery(appleHealthQuery));
       quiet(client.prefetchQuery(whatsappQuery));
@@ -90,7 +90,7 @@ export function prefetchSettingsSection(
       quiet(client.prefetchQuery(accountsQuery));
       return;
     case 'web-search':
-      quiet(client.prefetchQuery(webSearchQuery));
+      if (context) quiet(client.prefetchQuery(webSearchQuery(context)));
       return;
     case 'home-assistant':
       quiet(client.prefetchQuery(homeAssistantQuery));
@@ -121,7 +121,7 @@ export function prefetchSettingsSection(
   }
 }
 
-export function prefetchAllSettings(client: QueryClient) {
+export function prefetchAllSettings(client: QueryClient, context?: string) {
   if (hasAccount(client)) {
     quiet(client.prefetchQuery(passkeysQuery));
     quiet(client.prefetchQuery(connectionQuery));
@@ -132,7 +132,7 @@ export function prefetchAllSettings(client: QueryClient) {
   quiet(client.prefetchQuery(customProvidersQuery));
   quiet(client.prefetchQuery(aboutYouQuery));
   quiet(client.prefetchQuery(accountsQuery));
-  quiet(client.prefetchQuery(webSearchQuery));
+  if (context) quiet(client.prefetchQuery(webSearchQuery(context)));
   quiet(client.prefetchQuery(homeAssistantQuery));
   quiet(client.prefetchQuery(appleHealthQuery));
   quiet(client.prefetchQuery(whatsappQuery));

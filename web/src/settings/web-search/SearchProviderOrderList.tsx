@@ -22,9 +22,9 @@ type PendingMove = {
 
 type SearchProviderOrderListProps = {
   readonly strategy: SearchStrategy;
-  readonly order: readonly SearchProviderId[];
+  readonly order: readonly [SearchProviderId, SearchProviderId];
   readonly providers: SearchProviderReadinessMap;
-  readonly onChange: (order: readonly SearchProviderId[]) => void;
+  readonly onChange: (order: [SearchProviderId, SearchProviderId]) => void;
   readonly disabled: boolean;
 };
 
@@ -105,22 +105,9 @@ export function SearchProviderOrderList({
     if (disabled) return;
     const targetIndex = direction === 'up' ? index - 1 : index + 1;
     if (targetIndex < 0 || targetIndex >= order.length) return;
-    const currentItem = order[index];
-    const targetItem = order[targetIndex];
-    if (currentItem === undefined || targetItem === undefined) return;
-
-    const nextOrder = order.map((item, itemIndex) => {
-      if (itemIndex === index) return targetItem;
-      if (itemIndex === targetIndex) return currentItem;
-      return item;
-    });
-
-    let nextDirection: 'up' | 'down' = direction;
-    if (targetIndex === 0) {
-      nextDirection = 'down';
-    } else if (targetIndex === order.length - 1) {
-      nextDirection = 'up';
-    }
+    const [first, second] = order;
+    const nextOrder: [SearchProviderId, SearchProviderId] = [second, first];
+    const nextDirection: 'up' | 'down' = targetIndex === 0 ? 'down' : 'up';
 
     const label = providerLabel(providerId, providers);
     pendingMoveRef.current = {

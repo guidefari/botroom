@@ -1,25 +1,50 @@
 import { useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
 import { setSearchKey } from '@/data';
 import { ConfirmDialog, Group, InlineError, Row, useAction } from '@/forms';
 import { Switch } from '@/components/ui/switch';
-import { SearchKeyForm, removeSearchKey, webSearchKey, type WebSearchSettings } from '@/web-search';
+import {
+  SearchKeyForm,
+  removeSearchKey,
+  saveSearchKey,
+  type WebSearchSettings,
+} from '@/web-search';
 import { KeyRowActions } from '../KeyRowActions';
 
 const provider = { provider: 'treg', label: 'Treg' };
 
+function tregKeyHelp(status: NonNullable<WebSearchSettings['treg']>) {
+  if (!status.connected)
+    return (
+      <>
+        <a href="https://treg.to/free" target="_blank" rel="noreferrer" className="underline">
+          Get a free Treg key
+        </a>{' '}
+        and save it here to turn on Treg.
+      </>
+    );
+  if (!status.readable) return 'Replace the unreadable key.';
+  return `Key ending ${status.last4}.`;
+}
+
 export function TregSettings({
   status,
   storage,
+  busy,
+  onMutate,
 }: {
   status: NonNullable<WebSearchSettings['treg']>;
   storage: boolean;
+  busy: boolean;
+  onMutate: (work: () => Promise<WebSearchSettings>) => Promise<boolean>;
 }) {
-  const client = useQueryClient();
   const action = useAction();
   const [editing, setEditing] = useState(false);
   const [removing, setRemoving] = useState(false);
-  const busy = !!action.pending;
+  const locked = !!action.pending || busy;
+  const runMutation = (name: string, work: () => Promise<WebSearchSettings>) => {
+    if (locked) return;
+    void action.run(name, () => onMutate(work));
+  };
   return (
     <Group title="Social posts and product reviews">
       <Row
@@ -30,37 +55,17 @@ export function TregSettings({
         <Switch
           id="treg-enabled"
           checked={status.enabled}
-          disabled={busy || editing || (!status.enabled && !status.readable)}
+          disabled={locked || editing || (!status.enabled && !status.readable)}
           onCheckedChange={(enabled) =>
-            void action.run('toggle', async () =>
-              client.setQueryData(webSearchKey, await setSearchKey({ provider: 'treg', enabled })),
-            )
+            runMutation('toggle', () => setSearchKey({ provider: 'treg', enabled }))
           }
         />
       </Row>
-      <Row
-        label="Treg API key"
-        help={
-          status.connected ? (
-            status.readable ? (
-              `Key ending ${status.last4}.`
-            ) : (
-              'Replace the unreadable key.'
-            )
-          ) : (
-            <>
-              <a href="https://treg.to/free" target="_blank" rel="noreferrer" className="underline">
-                Get a free Treg key
-              </a>{' '}
-              and save it here to turn on Treg.
-            </>
-          )
-        }
-      >
+      <Row label="Treg API key" help={tregKeyHelp(status)}>
         {!editing && (
           <KeyRowActions
             saved={status.connected}
-            busy={busy}
+            busy={locked}
             canAdd={storage}
             addLabel="Add key"
             onEdit={() => setEditing(true)}
@@ -73,6 +78,8 @@ export function TregSettings({
           <SearchKeyForm
             settings={provider}
             replacing={status.connected}
+            busy={locked}
+            onSave={(target, key) => onMutate(() => saveSearchKey(target, key))}
             onDone={() => setEditing(false)}
             onCancel={() => setEditing(false)}
           />
@@ -87,9 +94,7 @@ export function TregSettings({
         confirmLabel="Remove key"
         onConfirm={() => {
           setRemoving(false);
-          void action.run('remove', async () =>
-            client.setQueryData(webSearchKey, await removeSearchKey('treg')),
-          );
+          runMutation('remove', () => removeSearchKey('treg'));
         }}
       />
     </Group>

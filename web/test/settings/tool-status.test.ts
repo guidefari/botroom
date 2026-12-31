@@ -1,6 +1,12 @@
 import type { AppleHealthSettings } from '@/settings/apple-health';
 import type { WhatsAppSettings } from '@/settings/whatsapp';
-import { appleHealthStatus, voiceStatus, whatsappStatus } from '@/settings/tool-status';
+import type { WebSearchExaSettings, WebSearchSettings } from '@/web-search';
+import {
+  appleHealthStatus,
+  searchStatus,
+  voiceStatus,
+  whatsappStatus,
+} from '@/settings/tool-status';
 
 const summary = (stt: string, tts: string, call: string) =>
   voiceStatus([
@@ -84,5 +90,47 @@ test('Tools surfaces WhatsApp status labels and connected warnings cleanly', () 
   ).toEqual({
     value: '+447700900456',
     help: 'Messages go to +447700900123. Some messages could not be decrypted.',
+  });
+});
+
+test('Tools reports Exa saved-unverified and host-only Automatic status distinctly', () => {
+  const exa: WebSearchExaSettings = {
+    provider: 'exa',
+    label: 'Exa',
+    price: '',
+    storage: true,
+    allowed: true,
+    connected: false,
+    usingHouseholdKey: false,
+    readable: null,
+    last4: null,
+    verification: 'first_use',
+    verificationNote: 'Saved locally, checked on first use.',
+    hostConfigured: true,
+    setup: { keysUrl: 'https://dashboard.exa.ai', linkLabel: 'Open', steps: [], cost: '' },
+  };
+  const base: WebSearchSettings = {
+    provider: 'tavily',
+    label: 'Tavily',
+    price: '',
+    storage: true,
+    allowed: true,
+    connected: false,
+    usingHouseholdKey: false,
+    readable: null,
+    last4: null,
+    setup: { keysUrl: 'https://app.tavily.com', linkLabel: 'Open', steps: [], cost: '' },
+    budget: { capMicros: null, spentMicros: 0, state: 'ok' },
+    exa,
+  };
+  expect(searchStatus(base)).toEqual({ value: 'Host Exa (Automatic)' });
+  expect(
+    searchStatus({
+      ...base,
+      exa: { ...exa, connected: true, readable: true, last4: '9012' },
+    }),
+  ).toEqual({
+    value: 'Exa key ending 9012',
+    help: 'Saved locally, checked on first use.',
   });
 });

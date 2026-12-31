@@ -4,14 +4,26 @@ import { ExternalLink } from 'lucide-react';
 import { keyed } from '@/lib';
 import { InlineError } from '@/forms';
 import { focusOnMount, useAction } from '@/forms';
-import { keysLink, saveSearchKey, webSearchKey, type WebSearchSettings } from './web-search-api';
+import {
+  keysLink,
+  saveSearchKey,
+  useWebSearchContext,
+  webSearchQueryKey,
+  type WebSearchSettings,
+} from './web-search-api';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
 import { buttonVariants } from '@/components/ui/button-variants';
 import { cn } from '@/lib';
 
-export function SearchKeySteps({ settings }: { settings: WebSearchSettings }) {
+const KEY_INPUT: Record<string, { readonly maxLength: number; readonly placeholder: string }> = {
+  treg: { maxLength: 2000, placeholder: 'treg_…' },
+  exa: { maxLength: 256, placeholder: 'Paste your Exa API key' },
+};
+const DEFAULT_KEY_INPUT = { maxLength: 220, placeholder: 'tvly-…' };
+
+export function SearchKeySteps({ settings }: { settings: Pick<WebSearchSettings, 'setup'> }) {
   const link = keysLink(settings.setup.keysUrl);
   return (
     <div className="flex flex-col gap-2">
@@ -43,26 +55,45 @@ export function SearchKeySteps({ settings }: { settings: WebSearchSettings }) {
 export function SearchKeyForm({
   settings,
   replacing = false,
+  busy = false,
+  onSave,
   onDone,
   onCancel,
 }: {
-  settings: Pick<WebSearchSettings, 'provider' | 'label'>;
+  settings: Pick<WebSearchSettings, 'provider' | 'label' | 'verification' | 'verificationNote'>;
   replacing?: boolean;
+  busy?: boolean;
+  onSave?: (provider: string, key: string) => Promise<boolean>;
   onDone: () => void;
   onCancel?: () => void;
 }) {
   const client = useQueryClient();
+  const context = useWebSearchContext();
   const action = useAction();
   const [value, setValue] = useState('');
   const fieldId = useId();
+  const firstUse = settings.verification === 'first_use';
+  const inputProps = KEY_INPUT[settings.provider] ?? DEFAULT_KEY_INPUT;
+  const idleLabel = firstUse ? 'Save key' : 'Check and save';
+  const pendingLabel = firstUse ? 'Saving…' : 'Checking…';
+  const pending = action.pending === 'key';
+  const locked = pending || busy;
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (locked) return;
     const key = value;
+    const queryKey = webSearchQueryKey(context);
+    let saved = false;
     void action
-      .run('key', async () =>
-        client.setQueryData(webSearchKey, await saveSearchKey(settings.provider, key)),
-      )
-      .then((saved) => {
+      .run('key', async () => {
+        if (onSave) {
+          saved = await onSave(settings.provider, key);
+          return;
+        }
+        client.setQueryData(queryKey, await saveSearchKey(settings.provider, key));
+        saved = true;
+      })
+      .then(() => {
         if (!saved) return;
         setValue('');
         onDone();
@@ -79,21 +110,21 @@ export function SearchKeyForm({
           type="password"
           autoComplete="off"
           spellCheck={false}
-          maxLength={settings.provider === 'treg' ? 2000 : 220}
-          placeholder={settings.provider === 'treg' ? 'treg_…' : 'tvly-…'}
+          maxLength={inputProps.maxLength}
+          placeholder={inputProps.placeholder}
           value={value}
           onChange={(event) => setValue(event.target.value)}
           ref={focusOnMount}
         />
         <div className="flex shrink-0 gap-2">
-          <Button type="submit" size="lg" disabled={!!action.pending || !value.trim()}>
-            {action.pending === 'key' ? 'Checking…' : 'Check and save'}
+          <Button type="submit" size="lg" disabled={locked || !value.trim()}>
+            {pending ? pendingLabel : idleLabel}
           </Button>
           {onCancel && (
             <Button
               variant="outline"
               size="lg"
-              disabled={action.pending === 'key'}
+              disabled={locked}
               onClick={() => {
                 setValue('');
                 onCancel();
@@ -106,8 +137,9 @@ export function SearchKeyForm({
       </div>
       <InlineError message={action.error} className="px-0" />
       <p className="text-sm text-muted-foreground">
-        Botroom checks it with {settings.label}, then stores it encrypted. Only your requests use
-        it, and you’ll only see its last four characters.
+        {firstUse
+          ? `${settings.verificationNote ?? 'Saved locally, checked on first use.'} Botroom stores it encrypted without calling ${settings.label} yet. Only your requests use it, and you’ll only see its last four characters.`
+          : `Botroom checks it with ${settings.label}, then stores it encrypted. Only your requests use it, and you’ll only see its last four characters.`}
       </p>
     </form>
   );

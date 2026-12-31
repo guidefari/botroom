@@ -1,7 +1,12 @@
+import { Badge } from '@/components/ui/badge';
 import { Row, StatusDot, UsingHouseholdKey } from '@/forms';
-import type { WebSearchSettings } from '@/web-search';
 import { KeyRowActions } from '../KeyRowActions';
-import { onHouseholdKey, searchProviderStatus } from './search-provider-words';
+import {
+  isHostConfigured,
+  onHouseholdKey,
+  searchProviderStatus,
+  type SearchProviderItem,
+} from './search-provider-words';
 
 export function SearchProviderRow({
   data,
@@ -10,27 +15,34 @@ export function SearchProviderRow({
   onEdit,
   onRemove,
 }: {
-  data: WebSearchSettings;
+  data: SearchProviderItem;
   busy: boolean;
   editing: boolean;
   onEdit: () => void;
   onRemove: () => void;
 }) {
-  const { tone, words } = searchProviderStatus(data);
+  const { tone, words, badge } = searchProviderStatus(data);
+  const hostConfigured = isHostConfigured(data);
   return (
     <>
       <Row
         label={
-          <span className="flex items-center gap-2">
+          <span className="flex flex-wrap items-center gap-2">
             <StatusDot tone={tone} />
-            {data.label}
+            <span>{data.label}</span>
+            {badge && <Badge variant="outline">{badge}</Badge>}
+            {hostConfigured && <Badge variant="outline">Host configured</Badge>}
           </span>
         }
         help={
           <>
             {words}
-            <br />
-            {data.price}
+            {data.price && (
+              <>
+                <br />
+                {data.price}
+              </>
+            )}
           </>
         }
       >
@@ -40,6 +52,7 @@ export function SearchProviderRow({
             busy={busy}
             addLabel="Add key"
             canAdd={data.storage}
+            targetLabel={data.label}
             onEdit={onEdit}
             onRemove={onRemove}
           />

@@ -19,7 +19,8 @@ function openSection(param: SettingsParam | undefined, narrow: boolean): Section
 export function SettingsDialog({ opener }: { opener?: RefObject<HTMLElement | null> }) {
   const client = useQueryClient();
   const search = useSearch({ strict: false }) as { settings?: SettingsParam };
-  const { narrow } = useWorkspace();
+  const { narrow, state } = useWorkspace();
+  const context = state.attention?.context;
   const nav = useSettingsNavigation();
   const param = search.settings;
   const open = !!param;
@@ -28,8 +29,8 @@ export function SettingsDialog({ opener }: { opener?: RefObject<HTMLElement | nu
   const [query, setQuery] = useState('');
   const viewport = useKeyboardViewport(narrow && (param ?? lastParam) === 'menu', !open);
   useEffect(() => {
-    if (open) prefetchAllSettings(client);
-  }, [open, client]);
+    if (open) prefetchAllSettings(client, context);
+  }, [open, client, context]);
   const dialog = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const node = dialog.current;
