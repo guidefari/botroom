@@ -19,6 +19,8 @@ export {
 export type { AddressRecord, MediaImage, ResolveHost, TlsOptions } from './media-proxy.ts';
 export { DEFAULT_SEARCH_PROVIDER, searchProvider } from './search-registry.ts';
 export type { SearchProvider } from './search-registry.ts';
+export { readSearchPreference, writeSearchPreference } from './search-preferences.ts';
+export type { SearchRoutingPreferenceValue } from './search-preferences.ts';
 export { everydayTools } from './tools.ts';
 export {
   ROUTINE_SCRIPT_LIMITS,

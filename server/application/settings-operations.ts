@@ -20,6 +20,7 @@ export const SHAPE = {
   speak: '{text, provider?}',
   prepareVoice: '{text, mode?}',
   searchKey: '{provider, key} or {provider: treg, enabled}',
+  searchRouting: '{routing: {strategy, order} | null}',
   home: '{url, token}',
   doctorSettings: '{enabled, expectedRevision?} or {nightlyTime, expectedRevision?}',
   skip: '{actionId}',

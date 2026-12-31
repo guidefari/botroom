@@ -29614,6 +29614,39 @@
         ],
         "type": "object"
       },
+      "SearchKeyVerification": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "string"
+      },
+      "SearchProviderId": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "string"
+      },
+      "SearchRoutingPreference": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "order": {
+            "items": {
+              "$ref": "#/components/schemas/SearchProviderId"
+            },
+            "maxItems": 2,
+            "minItems": 1,
+            "type": "array"
+          },
+          "strategy": {
+            "$ref": "#/components/schemas/SearchStrategy"
+          }
+        },
+        "required": [
+          "strategy",
+          "order"
+        ],
+        "type": "object"
+      },
+      "SearchStrategy": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "string"
+      },
       "SecretAdd": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -38479,6 +38512,9 @@
           "connected": {
             "type": "boolean"
           },
+          "exa": {
+            "$ref": "#/components/schemas/WebSearchExa"
+          },
           "householdCanUse": {
             "type": "boolean"
           },
@@ -38502,6 +38538,9 @@
               "boolean",
               "null"
             ]
+          },
+          "routing": {
+            "$ref": "#/components/schemas/SearchRoutingPreference"
           },
           "setup": {
             "additionalProperties": {},
@@ -38595,6 +38634,12 @@
           },
           "usingHouseholdKey": {
             "type": "boolean"
+          },
+          "verification": {
+            "$ref": "#/components/schemas/SearchKeyVerification"
+          },
+          "verificationNote": {
+            "type": "string"
           }
         },
         "required": [
@@ -38650,6 +38695,98 @@
         ],
         "type": "object"
       },
+      "WebSearchExa": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": {},
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "connected": {
+            "type": "boolean"
+          },
+          "hostConfigured": {
+            "type": "boolean"
+          },
+          "householdCanUse": {
+            "type": "boolean"
+          },
+          "label": {
+            "type": "string"
+          },
+          "last4": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "price": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "readable": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "setup": {
+            "additionalProperties": {},
+            "properties": {
+              "cost": {
+                "type": "string"
+              },
+              "keysUrl": {
+                "type": "string"
+              },
+              "linkLabel": {
+                "type": "string"
+              },
+              "steps": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "keysUrl",
+              "linkLabel",
+              "steps",
+              "cost"
+            ],
+            "type": "object"
+          },
+          "storage": {
+            "type": "boolean"
+          },
+          "usingHouseholdKey": {
+            "type": "boolean"
+          },
+          "verification": {
+            "$ref": "#/components/schemas/SearchKeyVerification"
+          },
+          "verificationNote": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "label",
+          "price",
+          "storage",
+          "allowed",
+          "connected",
+          "usingHouseholdKey",
+          "setup",
+          "verification",
+          "verificationNote",
+          "hostConfigured"
+        ],
+        "type": "object"
+      },
       "WebSearchKey": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "anyOf": [
@@ -38702,6 +38839,15 @@
         "required": [
           "provider"
         ],
+        "type": "object"
+      },
+      "WebSearchRoutingSet": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "routing": {
+            "$ref": "#/components/schemas/SearchRoutingPreference"
+          }
+        },
         "type": "object"
       },
       "WebhookCreate": {
@@ -61785,6 +61931,43 @@
               }
             },
             "description": "The search key removed"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "The refusal, in words for the person"
+          }
+        }
+      }
+    },
+    "/api/v1/web-search/routing": {
+      "post": {
+        "operationId": "web_search.routing.set",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebSearchRoutingSet"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebSearchEnvelope"
+                }
+              }
+            },
+            "description": "The account's web search routing preference saved or reset to automatic"
           },
           "403": {
             "content": {

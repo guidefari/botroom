@@ -34,6 +34,7 @@ import {
   WebSearch,
   WebSearchKey,
   WebSearchKeyRemove,
+  WebSearchRoutingSet,
 } from '../../contracts/index.ts';
 import {
   ConnectorDismiss,
@@ -234,6 +235,17 @@ export function createSettingsApplication(deps: SettingsDependencies) {
         WebSearch,
         account('authority_reduction'),
         (change) => deps.removeSearchKey(principal, change.provider),
+      ),
+    setSearchRouting: (principal: Principal, input: unknown) =>
+      write(
+        principal,
+        'change web search routing',
+        SHAPE.searchRouting,
+        WebSearchRoutingSet,
+        input,
+        WebSearch,
+        account('configuration'),
+        (change) => deps.setSearchRouting(principal, change),
       ),
 
     ...createConnectorSettingsApplication(deps, { view, write }),

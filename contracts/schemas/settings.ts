@@ -30,7 +30,16 @@ export {
 } from './managed-connectors.ts';
 export { McpServers, McpServerChange, McpServerReceipt } from './mcp-connectors.ts';
 export { Connection } from './connection.ts';
-export { WebSearch } from './web-search.ts';
+export {
+  SearchKeyVerification,
+  SearchProviderId,
+  SearchRoutingPreference,
+  SearchStrategy,
+  WebSearch,
+  WebSearchExa,
+  WebSearchRoutingSet,
+} from './web-search.ts';
+export type { SearchRoutingPreferenceValue } from './web-search.ts';
 export { HomeAssistant } from './home-assistant.ts';
 export { Voice, Transcript, BrowserVoice, VoicePrepared } from './voice.ts';
 export { OutsideServices } from './outside-services.ts';
@@ -60,6 +69,7 @@ export const SETTINGS_OPERATIONS = [
   'web_search.read',
   'web_search.key.set',
   'web_search.key.remove',
+  'web_search.routing.set',
   'managed_connections.read',
   'managed_connections.change',
   'mcp_servers.read',

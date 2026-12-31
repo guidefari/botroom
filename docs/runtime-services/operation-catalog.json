@@ -11352,6 +11352,34 @@
       "source_refs": [
         "server/http/settings-routes.ts",
         "server/application/settings.ts",
+        "contracts/schemas/settings.ts",
+        "contracts/schemas/web-search.ts",
+        "server/application/settings-adapter.ts",
+        "server/tools/search-preferences.ts"
+      ],
+      "status": "v1",
+      "tests": [
+        "test/application/settings-http.test.ts",
+        "test/tools/search-preferences.test.ts"
+      ],
+      "method": "POST",
+      "path": "/api/v1/web-search/routing",
+      "operation": "web_search.routing.set",
+      "input_schema_ref": "contracts/schemas/web-search.ts WebSearchRoutingSet (strict)",
+      "query_schema_ref": "none; any query is invalid_input",
+      "body_limit_ref": "65536 bytes, application/json only",
+      "identity_permission_ref": "session only: no token scope reaches it (access/token-scope.ts, D-706, D-711); the session is checked again after",
+      "effect": "configuration",
+      "revision_idempotency_ref": "replaces or clears the account's routing preference",
+      "status_representation_ref": "200 WebSearch; 400; 403"
+    },
+    {
+      "channel": "user_api",
+      "application_owner": "server/application/settings.ts",
+      "release_slice": "rung 2d",
+      "source_refs": [
+        "server/http/settings-routes.ts",
+        "server/application/settings.ts",
         "contracts/schemas/outside-services.ts",
         "server/application/settings-adapter.ts",
         "server/policy/outside-services-view.ts",

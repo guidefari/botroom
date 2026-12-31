@@ -74,6 +74,7 @@ export const SETTINGS_INPUTS = {
   VoicePrepare: contract.VoicePrepare,
   WebSearchKey: contract.WebSearchKey,
   WebSearchKeyRemove: contract.WebSearchKeyRemove,
+  WebSearchRoutingSet: contract.WebSearchRoutingSet,
   ManagedConnectionChange: contract.ManagedConnectionChange,
   McpServerChange: contract.McpServerChange,
   HomeAssistantConnect: contract.HomeAssistantConnect,
@@ -233,6 +234,17 @@ export function settingsPaths(
         body: 'WebSearchKeyRemove',
         refusals,
       }),
+    },
+    '/api/v1/web-search/routing': {
+      post: operation(
+        'web_search.routing.set',
+        "The account's web search routing preference saved or reset to automatic",
+        'WebSearch',
+        {
+          body: 'WebSearchRoutingSet',
+          refusals,
+        },
+      ),
     },
     '/api/v1/managed-connections': {
       get: operation(
