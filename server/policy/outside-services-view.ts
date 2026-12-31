@@ -93,10 +93,7 @@ function isOn(runtime: ServicesRuntime, account: string, service: OutsideService
       return runtime.webSearch.tregEnabled?.(account) ?? false;
     case 'tavily': {
       const view = runtime.webSearch.view?.(account);
-      if (
-        view &&
-        (typeof view.connected === 'boolean' || typeof view.usingHouseholdKey === 'boolean')
-      ) {
+      if (view?.connected !== undefined || view?.usingHouseholdKey !== undefined) {
         return (
           (view.connected === true && view.readable !== false) || view.usingHouseholdKey === true
         );

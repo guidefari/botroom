@@ -2,25 +2,23 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Store } from '../../server/store/index.ts';
 import { Privacy } from '../../server/access/index.ts';
+import { decideTrust, type RunLabels } from '../../server/trust/index.ts';
 import {
   Policy,
   TOOL_SINKS,
-  codeModeCallable,
-  hasInteractiveApproval,
-  initiativeAllows,
   toolCrossing,
   toolEffect,
   type ToolCallRequest,
 } from '../../server/policy/index.ts';
 
-test('TOOL_SINKS.web_search declares api.tavily.com and api.exa.ai while preserving Treg crossings', () => {
+test('TOOL_SINKS.web_search keeps default Tavily hosts without unconditional Exa and preserves Treg crossings', () => {
   const sink = TOOL_SINKS.web_search;
   assert.ok(sink);
   assert.equal(sink.sink, 'net.read');
   assert.equal(sink.dataClass, 'public');
   assert.ok(Array.isArray(sink.hosts));
   assert.ok(sink.hosts.includes('api.tavily.com'));
-  assert.ok(sink.hosts.includes('api.exa.ai'));
+  assert.equal(sink.hosts.includes('api.exa.ai'), false);
 
   const publicCrossing = toolCrossing('web_search', { query: 'local weather station' });
   assert.ok(publicCrossing);
@@ -28,7 +26,7 @@ test('TOOL_SINKS.web_search declares api.tavily.com and api.exa.ai while preserv
   assert.equal(publicCrossing.hasQuery, true);
   assert.deepEqual(publicCrossing.methods, ['GET']);
   assert.ok(publicCrossing.hosts?.includes('api.tavily.com'));
-  assert.ok(publicCrossing.hosts?.includes('api.exa.ai'));
+  assert.equal(publicCrossing.hosts?.includes('api.exa.ai'), false);
 
   const tregCrossing = toolCrossing('web_search', { query: 'coffee grinder', source: 'reddit' });
   assert.deepEqual(tregCrossing, {
@@ -39,7 +37,7 @@ test('TOOL_SINKS.web_search declares api.tavily.com and api.exa.ai while preserv
   });
 });
 
-test('adding api.exa.ai to static search hosts preserves existing web_search effects and policy protections', (t) => {
+test('default web_search preserves Tavily capability grants, host-scoped denies, approval destinations, and policy rules', (t) => {
   assert.deepEqual(toolEffect('web_search', { query: 'news' }), {
     action: 'web_read',
     resource: 'tavily',
@@ -48,9 +46,6 @@ test('adding api.exa.ai to static search hosts preserves existing web_search eff
     action: 'web_read',
     resource: 'treg',
   });
-  assert.equal(codeModeCallable('web_search'), true);
-  assert.equal(initiativeAllows('web_search'), true);
-  assert.equal(hasInteractiveApproval('web_search'), false);
 
   const store = new Store(':memory:');
   t.after(() => store.close());
@@ -67,6 +62,61 @@ test('adding api.exa.ai to static search hosts preserves existing web_search eff
   const policy = new Policy(store);
   policy.owns = (account, id) => privacy.ownsBot(account, id ?? '');
 
+  const crossing = toolCrossing('web_search', { query: 'public documentation' });
+  assert.ok(crossing);
+
+  const privateLabels: RunLabels = {
+    integrity: 'untrusted',
+    confidentiality: 'private',
+    sources: [{ kind: 'calendar', id: 'c1', name: 'Calendar', at: 1 }],
+  };
+
+  const tavilyGrant = policy.grantCapability({
+    account: 'owner',
+    botId: bot.id,
+    sink: 'net.read',
+    dataClass: 'private',
+    scope: { hosts: ['api.tavily.com'], methods: ['GET'], allowQuery: true },
+    expiresAt: Date.now() + 86_400_000,
+    createdBy: 'owner',
+  });
+
+  const granted = policy.decideCrossing(
+    {
+      id: null,
+      chatId: 'chat',
+      botId: bot.id,
+      requester: 'owner',
+      labels: JSON.stringify(privateLabels),
+      untrusted: 1,
+      unattended: 1,
+    },
+    crossing,
+    [bot.id],
+    null,
+    null,
+  );
+  assert.equal(granted.decision, 'allow');
+  assert.equal(granted.capabilityId, tavilyGrant.id);
+  assert.equal(granted.destination, 'api.tavily.com');
+
+  const hostDenied = decideTrust({
+    action: { ...crossing, account: 'owner', botId: bot.id, lineage: [bot.id], now: Date.now() },
+    labels: privateLabels,
+    capabilities: [],
+    rules: [
+      {
+        id: 'r-deny-tavily',
+        sink: 'net.read',
+        decision: 'deny',
+        hosts: ['api.tavily.com'],
+      },
+    ],
+    environment: { now: Date.now() },
+  });
+  assert.equal(hostDenied.decision, 'deny');
+  assert.equal(hostDenied.ruleId, 'r-deny-tavily');
+
   let callIndex = 0;
   const decide = (changes: Partial<ToolCallRequest> = {}) =>
     policy.decideToolCall({
@@ -79,13 +129,7 @@ test('adding api.exa.ai to static search hosts preserves existing web_search eff
       rootRunId: 'root-search-1',
       requestKey: `search-${++callIndex}`,
       deadline: Date.now() + 60_000,
-      trust: {
-        labels: {
-          integrity: 'untrusted',
-          confidentiality: 'private',
-          sources: [{ kind: 'calendar', id: 'c1', name: 'Calendar', at: 1 }],
-        },
-      },
+      trust: { labels: privateLabels },
       ...changes,
     });
 
@@ -105,6 +149,7 @@ test('adding api.exa.ai to static search hosts preserves existing web_search eff
   assert.ok(secret);
   assert.equal(secret.decision, 'ask');
   assert.ok('card' in secret && secret.card);
+  assert.equal(secret.card.payload.review?.destination, 'api.tavily.com');
   assert.equal(secret.card.payload.capabilityOffer, undefined);
 
   policy.save({

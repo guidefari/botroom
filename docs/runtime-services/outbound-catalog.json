@@ -130,8 +130,8 @@
       ],
       "operations": "Tavily GET /usage key check and POST /search (api.tavily.com); Exa POST /search (api.exa.ai) for host or per-account searches with no remote key-validation probe; Treg GET /auth/me and POST /call/{endpoint}:free (treg.to)",
       "credentialSource": "encrypted Tavily and Treg keys per account (Tavily falls back to workspace owner while household sharing is enabled); optional host BOTROOM_EXA_API_KEY and per-account Exa key adapter via exa-provider.ts (no household sharing)",
-      "policyOwner": "search-registry.ts; tool-sinks.ts static hosts (api.tavily.com, api.exa.ai, optional home Firecrawl; treg.to for Treg); effects.ts web_read; web-search.ts account scope",
-      "usageOwner": "web-search.ts caps/reservation/cache/cost record for Tavily ($8/1k basic); Exa Auto $7/1k (account-key spend/routing integration pending); free endpoints only for Treg",
+      "policyOwner": "search-registry.ts; tool-sinks.ts default static hosts (api.tavily.com, optional home Firecrawl; treg.to for Treg); effects.ts web_read; web-search.ts account scope (provider-specific authorization handled separately)",
+      "usageOwner": "web-search.ts per-provider caps/reservation/cache/cost record (Tavily $8/1k basic, Exa Auto $7/1k); free endpoints only for Treg",
       "migrationOwner": "legacy (not migrated)",
       "releaseSlice": "11",
       "status": "inventory; not migrated"
@@ -729,13 +729,13 @@
     {
       "family": "search",
       "source": "server/tools/web-search.ts",
-      "line": 101,
+      "line": 111,
       "call": "fetch: fetchImpl = (...args) => globalThis.fetch(...args),"
     },
     {
       "family": "search",
       "source": "server/tools/web-search-settings.ts",
-      "line": 73,
+      "line": 105,
       "call": "response = await search.fetchImpl("
     },
     {
@@ -747,25 +747,25 @@
     {
       "family": "search",
       "source": "server/tools/web-search.ts",
-      "line": 324,
+      "line": 363,
       "call": "const outcome = await this.call(spec, key, checked, hold, signal);"
     },
     {
       "family": "search",
       "source": "server/tools/web-search.ts",
-      "line": 386,
+      "line": 395,
       "call": "response = await hold.fetch(this.fetchImpl)(`${this.base(spec)}/search`, {"
     },
     {
       "family": "search",
       "source": "server/tools/exa-search.ts",
-      "line": 279,
+      "line": 310,
       "call": "fetch = (...args) => globalThis.fetch(...args),"
     },
     {
       "family": "search",
       "source": "server/tools/exa-search.ts",
-      "line": 326,
+      "line": 357,
       "call": "response = await this.#fetch(`${this.#base}/search`, {"
     },
     {

@@ -4,7 +4,6 @@ import { SINKS, joinLabels, normalizeLabel } from '../trust/index.ts';
 import {
   FIRECRAWL_HOST,
   DEFAULT_SEARCH_PROVIDER,
-  EXA_API_BASE,
   homeFirecrawlBase,
   searchProvider,
 } from '../tools/index.ts';
@@ -143,7 +142,6 @@ const home: ToolSink = Object.freeze({
 
 const homeBase = homeFirecrawlBase();
 const homeFirecrawlHost = homeBase ? new URL(homeBase).hostname : null;
-const tavilyBase = searchProvider(DEFAULT_SEARCH_PROVIDER)?.base ?? 'https://api.tavily.com';
 
 export const TOOL_SINKS: Readonly<Record<string, ToolSink>> = Object.freeze({
   web_read: read('public', 'argument'),
@@ -158,8 +156,7 @@ export const TOOL_SINKS: Readonly<Record<string, ToolSink>> = Object.freeze({
     via: 'outbound_phone',
   }),
   web_search: read('public', [
-    new URL(tavilyBase).hostname,
-    new URL(EXA_API_BASE).hostname,
+    new URL(searchProvider(DEFAULT_SEARCH_PROVIDER)!.base).hostname,
     ...(homeFirecrawlHost ? [homeFirecrawlHost] : []),
   ]),
   job_search: Object.freeze({
