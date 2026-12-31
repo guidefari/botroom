@@ -43,6 +43,7 @@ import type {
   VoiceSettings,
   WebSearchKey,
   WebSearchKeyRemove,
+  WebSearchRoutingSet,
 } from '../../../contracts/generated/api-types.generated.ts';
 
 const part = encodeURIComponent;
@@ -97,6 +98,8 @@ export const setSearchKey = (input: WebSearchKey) =>
   postV1('/api/v1/web-search/key', input).then(parseWebSearch);
 export const removeSearchKey = (input: WebSearchKeyRemove) =>
   postV1('/api/v1/web-search/key/remove', input).then(parseWebSearch);
+export const setSearchRouting = (input: WebSearchRoutingSet) =>
+  postV1('/api/v1/web-search/routing', input).then(parseWebSearch);
 
 export const readOutsideServices = (signal?: AbortSignal) =>
   getV1('/api/v1/outside-services', signal).then(parseOutsideServices);

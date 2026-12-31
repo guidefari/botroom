@@ -367,6 +367,7 @@ export {
   saveVoiceProvider,
   setDoctor,
   setSearchKey,
+  setSearchRouting,
   setTimezone,
   setViewSettings,
   setVoiceKey,
