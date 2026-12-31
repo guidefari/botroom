@@ -40,7 +40,6 @@ test('TOOL_SINKS.web_search keeps default Tavily hosts without unconditional Exa
 test('default web_search preserves Tavily capability grants, host-scoped denies, approval destinations, and policy rules', (t) => {
   assert.deepEqual(toolEffect('web_search', { query: 'news' }), {
     action: 'web_read',
-    resource: 'tavily',
   });
   assert.deepEqual(toolEffect('web_search', { query: 'news', source: 'reddit' }), {
     action: 'web_read',
@@ -156,8 +155,5 @@ test('default web_search preserves Tavily capability grants, host-scoped denies,
     rule: { scope: 'global', action: 'web_read', resource: 'tavily', decision: 'deny' },
     expectedRevision: policy.revision,
   });
-  assert.equal(
-    policy.decide(toolEffect('web_search', { query: 'blocked' }), [bot.id]).decision,
-    'deny',
-  );
+  assert.equal(decide({ args: { query: 'blocked' } })?.decision, 'deny');
 });

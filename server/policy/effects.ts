@@ -1,7 +1,6 @@
 import { posix } from 'node:path';
 import { isConnectorWrite } from '../../workers/protocol/connector-registry.ts';
 import { CONNECTION_READS, WRITE_TOOLS } from '../connectors/index.ts';
-import { DEFAULT_SEARCH_PROVIDER } from '../tools/index.ts';
 import type { EffectAction, EffectSpec, JobInput, Effect } from './policy-records.ts';
 import { createsOwnPrivate } from './tool-sinks.ts';
 import type { ToolArgs } from './tool-sinks.ts';
@@ -219,10 +218,9 @@ export function toolEffect(name: string, args: ToolArgs): Effect {
     return jobEffect({ ...args, kind: name === 'native_agent' ? 'agent' : 'command' } as JobInput);
   if (name === 't3_thread') return jobEffect({ ...args, kind: 't3_code' } as JobInput);
   if (name === 'web_search')
-    return {
-      action: 'web_read',
-      resource: args?.source === undefined ? DEFAULT_SEARCH_PROVIDER : 'treg',
-    };
+    return args?.source === undefined
+      ? { action: 'web_read' }
+      : { action: 'web_read', resource: 'treg' };
   if (name === 'job_search') return { action: 'web_read', resource: 'firecrawl' };
   if (name === 'web_read') {
     let host = 'invalid';
