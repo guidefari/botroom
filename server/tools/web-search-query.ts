@@ -65,10 +65,8 @@ export function dedupeUrlKey(value: string) {
   url.hostname = url.hostname.replace(/^www\./, '');
   return url.toString();
 }
-export function interleaveProviderBatches(
-  batches: readonly (readonly ProviderResult[])[],
-): ProviderResult[] {
-  const merged: ProviderResult[] = [];
+export function interleaveProviderBatches<T>(batches: readonly (readonly T[])[]): T[] {
+  const merged: T[] = [];
   const total = batches.reduce((max, batch) => Math.max(max, batch.length), 0);
   for (let i = 0; i < total; i++) {
     for (const batch of batches) {

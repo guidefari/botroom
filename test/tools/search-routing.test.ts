@@ -32,6 +32,7 @@ import type {
   ProviderSearchOutcome,
   PublicSearchProvider,
   PublicSearchRequest,
+  ResultLister,
   RoutedSearchResult,
   SearchProvidersConfig,
   SearchRoutingError,
@@ -366,7 +367,7 @@ test('blend runs concurrently in preference order, attributes valid winner on ju
 
   const scenarios: Readonly<
     Record<
-      'junk_primary' | 'uncached_empty' | 'partial_fail' | 'all_fail',
+      'junk_primary' | 'junk_then_shared' | 'uncached_empty' | 'partial_fail' | 'all_fail',
       Readonly<Record<PublicSearchProvider, ProviderSearchOutcome>>
     >
   > = {
@@ -376,6 +377,21 @@ test('blend runs concurrently in preference order, attributes valid winner on ju
         status: 'ok',
         cached: true,
         results: [{ url: 'https://example.com/exa-valid', title: 'Exa Valid' }],
+      },
+    },
+    junk_then_shared: {
+      tavily: {
+        status: 'ok',
+        cached: true,
+        results: [
+          { url: 'javascript:alert(1)', title: 'Junk' },
+          { url: 'https://example.com/shared?utm_source=tavily', title: 'Tavily Shared' },
+        ],
+      },
+      exa: {
+        status: 'ok',
+        cached: true,
+        results: [{ url: 'https://www.example.com/shared?fbclid=1', title: 'Exa Shared' }],
       },
     },
     uncached_empty: {
@@ -401,9 +417,9 @@ test('blend runs concurrently in preference order, attributes valid winner on ju
   };
   let activeScenario: keyof typeof scenarios = 'junk_primary';
   let listResultsCalls = 0;
-  const countingLister = (raw: ProviderResult[], scope: string | null, max: number) => {
+  const countingLister: ResultLister = (raw, scope, max, onAccept) => {
     listResultsCalls += 1;
-    return webSearch.listResults(raw, scope, max);
+    return webSearch.listResults(raw, scope, max, onAccept);
   };
   const scenarioProvider = (provider: PublicSearchProvider) =>
     Effect.fn(`TestBlendScenario.${provider}`)(() =>
@@ -433,6 +449,15 @@ test('blend runs concurrently in preference order, attributes valid winner on ju
       assert.equal(junkPrimary.provider, 'exa');
       assert.equal(junkPrimary.cached, true);
       assert.equal(junkPrimary.results[0]?.id, 'S1');
+      assert.equal(listResultsCalls, 1);
+
+      const junkThenShared = expectOk(yield* runCase('junk_then_shared', 'run-blend-shared'));
+      assert.equal(junkThenShared.provider, 'exa');
+      assert.equal(junkThenShared.cached, true);
+      assert.deepEqual(
+        junkThenShared.results.map((r) => ({ id: r.id, url: r.url, title: r.title })),
+        [{ id: 'S1', url: 'https://www.example.com/shared', title: 'Exa Shared' }],
+      );
       assert.equal(listResultsCalls, 1);
 
       const uncachedEmpty = expectOk(yield* runCase('uncached_empty', 'run-blend-uncached'));

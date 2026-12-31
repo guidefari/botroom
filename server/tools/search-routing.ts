@@ -1,5 +1,5 @@
 import { Context, Effect, Layer, Match, Schema } from 'effect';
-import { dedupeUrlKey, interleaveProviderBatches, normaliseUrl } from './web-search-query.ts';
+import { interleaveProviderBatches } from './web-search-query.ts';
 import type {
   CheckedQuery,
   ProviderResult,
@@ -105,6 +105,7 @@ export type ResultLister = (
   raw: ProviderResult[],
   scope: string | null,
   max: number,
+  onAccept?: (rawIndex: number) => void,
 ) => SearchResult[];
 
 export interface PublicSearchRequest {
@@ -156,23 +157,6 @@ const withAbortSignal = <A, E, R>(
     return Effect.sync(() => signal.removeEventListener('abort', handler));
   });
   return Effect.raceFirst(effect, onAbort);
-};
-
-const blendWinnerProvider = (
-  successes: ReadonlyArray<{
-    readonly provider: PublicSearchProvider;
-    readonly results: ReadonlyArray<ProviderResult>;
-  }>,
-  firstUrl: string,
-): PublicSearchProvider | undefined => {
-  const firstKey = dedupeUrlKey(firstUrl);
-  return successes.find((entry) =>
-    entry.results.some((item) => {
-      if (!item || typeof item !== 'object') return false;
-      const url = normaliseUrl(item.url);
-      return url !== null && dedupeUrlKey(url) === firstKey;
-    }),
-  )?.provider;
 };
 
 export const makeSearchProvidersLayer = (
@@ -310,17 +294,23 @@ export const makeSearchRouting: Effect.Effect<SearchRoutingInterface, never, Sea
 
       const runScope = scope.rootRunId ?? scope.runId ?? null;
       const nonEmpty = successes.filter((entry) => entry.results.length > 0);
-      const merged = interleaveProviderBatches(nonEmpty.map((entry) => entry.results));
-      const results = listResults(merged, runScope, query.maxResults);
+      const tagged = interleaveProviderBatches(
+        nonEmpty.map((entry) => entry.results.map((item) => ({ provider: entry.provider, item }))),
+      );
+      let winnerProvider: PublicSearchProvider | undefined;
+      const results = listResults(
+        tagged.map((entry) => entry.item),
+        runScope,
+        query.maxResults,
+        (rawIndex) => {
+          winnerProvider ??= tagged[rawIndex]?.provider;
+        },
+      );
       const allCached = successes.every((entry) => entry.cached);
-      const firstResult = results[0];
-      if (firstResult) {
+      if (results.length > 0) {
         return {
           status: 'ok',
-          provider:
-            blendWinnerProvider(nonEmpty, firstResult.url) ??
-            nonEmpty[0]?.provider ??
-            firstSuccess.provider,
+          provider: winnerProvider ?? nonEmpty[0]?.provider ?? firstSuccess.provider,
           tried,
           cached: allCached,
           results,
