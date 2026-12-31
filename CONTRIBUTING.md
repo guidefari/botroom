@@ -28,6 +28,12 @@ npm run check
 npm test
 ```
 
+Root `typecheck`, `lint`, `lint:typed`, and `lint-staged` run `tsrs` (`7.1.0`) and `oxlint` (`1.98.0`) through `@effect/tsgo` (`0.81.1`) without patching `node_modules`. Type-aware `lint:typed` enforces the Effect `4.2.3` `effecttsgo/*` rules from `.oxlintrc.json` while `tsconfig.json` keeps `@effect/language-service` diagnostics off to avoid duplicate reporting. Verify the Effect and cycle-lint tooling fixtures with:
+
+```sh
+node --test test/scripts/effect-checks.test.ts test/scripts/no-cycle-lint.test.ts
+```
+
 ## Guidelines
 
 - Keep TypeScript code comment-free (`npm run check:comments`, D-864); record architectural decisions in `docs/blueprint/31-decision-log.md`.
