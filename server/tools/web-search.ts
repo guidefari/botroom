@@ -440,13 +440,19 @@ export class WebSearch {
     return { results: Array.isArray(json?.results) ? json.results : [] };
   }
 
-  listResults(raw: ProviderResult[], scope: string | null, max: number): SearchResult[] {
+  listResults(
+    raw: ProviderResult[],
+    scope: string | null,
+    max: number,
+    onAccept?: (rawIndex: number) => void,
+  ): SearchResult[] {
     const ids: Map<string, string> = scope
       ? bounded(this.sources, scope, () => new Map())
       : new Map();
     const seen = new Set(),
       out: SearchResult[] = [];
-    for (const item of raw) {
+    for (let rawIndex = 0; rawIndex < raw.length; rawIndex++) {
+      const item = raw[rawIndex];
       if (out.length >= max) break;
       if (!item || typeof item !== 'object') continue;
       const url = normaliseUrl(item.url);
@@ -477,6 +483,7 @@ export class WebSearch {
       }
       ids.set(key, result.id);
       out.push(result);
+      onAccept?.(rawIndex);
     }
     return out;
   }
