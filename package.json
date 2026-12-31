@@ -12,8 +12,8 @@
     "check:staged": "lint-staged --concurrent false",
     "check:staged:react": "node scripts/check-staged-react.ts",
     "doctor:web": "node scripts/check-web-react.ts",
-    "lint": "oxlint --threads=5 --max-warnings=33",
-    "lint:typed": "oxlint --threads=5 --type-aware --max-warnings=51",
+    "lint": "effect-tsgo oxlint --threads=5 --report-unused-disable-directives --max-warnings=3",
+    "lint:typed": "effect-tsgo oxlint --threads=5 --type-aware --report-unused-disable-directives --max-warnings=26",
     "test:hooks": "node --test scripts/test/format-hooks.test.ts scripts/test/react-doctor-hook.test.ts scripts/test/react-doctor-snapshot.test.ts",
     "setup": "node scripts/setup.ts",
     "build": "npm --prefix web run build",
@@ -28,7 +28,7 @@
     "test": "node scripts/test.ts",
     "test:live": "node scripts/check-live.ts",
     "test:creation": "node scripts/check-creation.ts",
-    "typecheck": "tsrs --noEmit -p tsconfig.json && tsrs --noEmit -p test/tsconfig.json",
+    "typecheck": "effect-tsgo tsrs --noEmit -p tsconfig.json && effect-tsgo tsrs --noEmit -p test/tsconfig.json",
     "check:runtime-catalog": "node scripts/check-runtime-catalog.ts",
     "check:tool-governance": "node scripts/check-tool-governance.ts",
     "check:agent-reliability": "node scripts/check-agent-reliability.ts",
@@ -58,7 +58,7 @@
   },
   "lint-staged": {
     "*": "oxfmt --threads=5 --no-error-on-unmatched-pattern",
-    "*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}": "oxlint --threads=5 --no-error-on-unmatched-pattern"
+    "*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}": "effect-tsgo oxlint --threads=5 --no-error-on-unmatched-pattern"
   },
   "engines": {
     "node": ">=24"
@@ -84,6 +84,7 @@
     "chart.js": "4.6.3",
     "commander": "15.1.0",
     "e2b": "2.68.0",
+    "effect": "4.2.3",
     "esbuild": "0.28.2",
     "hono": "5.0.3",
     "json-schema-to-typescript": "16.0.0",
@@ -117,6 +118,7 @@
     "semver@7.8.5": "7.8.6"
   },
   "devDependencies": {
+    "@effect/tsgo": "0.81.1",
     "@types/mime-types": "3.0.1",
     "@types/node": "26.6.12",
     "@types/yauzl": "3.4.0",

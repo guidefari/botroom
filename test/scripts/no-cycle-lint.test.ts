@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -10,16 +10,17 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const oxlint = join(root, 'node_modules/.bin/oxlint');
+const effectTsgo = join(root, 'node_modules/.bin/effect-tsgo');
 const sourceConfig = join(root, '.oxlintrc.json');
 const skipReason =
-  !existsSync(oxlint) || !existsSync(sourceConfig)
-    ? 'needs oxlint devDependency and .oxlintrc.json'
+  !existsSync(effectTsgo) || !existsSync(sourceConfig)
+    ? 'needs @effect/tsgo devDependency and .oxlintrc.json'
     : false;
 
 async function fixture(t: TestContext, files: Record<string, string>) {
   const dir = await mkdtemp(join(tmpdir(), 'botroom-no-cycle-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
+  await symlink(join(root, 'node_modules'), join(dir, 'node_modules'), 'dir');
   await copyFile(sourceConfig, join(dir, '.oxlintrc.json'));
   for (const [file, text] of Object.entries(files)) {
     await mkdir(dirname(join(dir, file)), { recursive: true });
@@ -28,13 +29,23 @@ async function fixture(t: TestContext, files: Record<string, string>) {
   return dir;
 }
 
-async function lint(cwd: string, files: string[]) {
+async function lint(cwd: string, files: string[], signal: AbortSignal) {
   try {
-    const result = await exec(oxlint, ['--threads=2', ...files], { cwd });
+    const result = await exec(effectTsgo, ['oxlint', '--threads=2', ...files], {
+      cwd,
+      signal,
+      timeout: 60_000,
+      maxBuffer: 1024 * 1024,
+    });
     return { code: 0, output: `${result.stdout}${result.stderr}` };
-  } catch (error) {
-    const failed = error as { code?: number; stdout?: string; stderr?: string };
-    return { code: failed.code ?? 1, output: `${failed.stdout ?? ''}${failed.stderr ?? ''}` };
+  } catch (error: unknown) {
+    if (typeof error !== 'object' || error === null) {
+      return { code: 1, output: String(error) };
+    }
+    const code = 'code' in error && typeof error.code === 'number' ? error.code : 1;
+    const stdout = 'stdout' in error && typeof error.stdout === 'string' ? error.stdout : '';
+    const stderr = 'stderr' in error && typeof error.stderr === 'string' ? error.stderr : '';
+    return { code, output: `${stdout}${stderr}` };
   }
 }
 
@@ -54,7 +65,7 @@ test(
     });
 
     for (const entry of ['direct-a.ts', 'chain-a.ts', 'web/src/alpha/one.ts']) {
-      const result = await lint(dir, [entry]);
+      const result = await lint(dir, [entry], t.signal);
       assert.notEqual(result.code, 0, `expected cycle error for ${entry}`);
       assert.match(result.output, /import\(no-cycle\)/, result.output);
     }
@@ -75,7 +86,11 @@ test(
         "import type { Owner } from './owner.ts';\nexport const helper = (owner: Owner) => owner.value;\n",
     });
 
-    const result = await lint(dir, ['leaf.ts', 'mid.ts', 'top.ts', 'owner.ts', 'helper.ts']);
+    const result = await lint(
+      dir,
+      ['leaf.ts', 'mid.ts', 'top.ts', 'owner.ts', 'helper.ts'],
+      t.signal,
+    );
     assert.equal(result.code, 0, result.output);
   },
 );
