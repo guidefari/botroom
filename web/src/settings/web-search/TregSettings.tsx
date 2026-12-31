@@ -1,13 +1,11 @@
 import { useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
 import { setSearchKey } from '@/data';
 import { ConfirmDialog, Group, InlineError, Row, useAction } from '@/forms';
 import { Switch } from '@/components/ui/switch';
 import {
   SearchKeyForm,
   removeSearchKey,
-  useWebSearchContext,
-  webSearchQueryKey,
+  saveSearchKey,
   type WebSearchSettings,
 } from '@/web-search';
 import { KeyRowActions } from '../KeyRowActions';
@@ -31,28 +29,21 @@ function tregKeyHelp(status: NonNullable<WebSearchSettings['treg']>) {
 export function TregSettings({
   status,
   storage,
-  onError,
+  busy,
+  onMutate,
 }: {
   status: NonNullable<WebSearchSettings['treg']>;
   storage: boolean;
-  onError?: (error: unknown) => void;
+  busy: boolean;
+  onMutate: (work: () => Promise<WebSearchSettings>) => Promise<boolean>;
 }) {
-  const client = useQueryClient();
-  const context = useWebSearchContext();
   const action = useAction();
   const [editing, setEditing] = useState(false);
   const [removing, setRemoving] = useState(false);
-  const busy = !!action.pending;
+  const locked = !!action.pending || busy;
   const runMutation = (name: string, work: () => Promise<WebSearchSettings>) => {
-    const queryKey = webSearchQueryKey(context);
-    void action.run(name, async () => {
-      try {
-        client.setQueryData(queryKey, await work());
-      } catch (error) {
-        onError?.(error);
-        throw error;
-      }
-    });
+    if (locked) return;
+    void action.run(name, () => onMutate(work));
   };
   return (
     <Group title="Social posts and product reviews">
@@ -64,7 +55,7 @@ export function TregSettings({
         <Switch
           id="treg-enabled"
           checked={status.enabled}
-          disabled={busy || editing || (!status.enabled && !status.readable)}
+          disabled={locked || editing || (!status.enabled && !status.readable)}
           onCheckedChange={(enabled) =>
             runMutation('toggle', () => setSearchKey({ provider: 'treg', enabled }))
           }
@@ -74,7 +65,7 @@ export function TregSettings({
         {!editing && (
           <KeyRowActions
             saved={status.connected}
-            busy={busy}
+            busy={locked}
             canAdd={storage}
             addLabel="Add key"
             onEdit={() => setEditing(true)}
@@ -87,9 +78,10 @@ export function TregSettings({
           <SearchKeyForm
             settings={provider}
             replacing={status.connected}
+            busy={locked}
+            onSave={(target, key) => onMutate(() => saveSearchKey(target, key))}
             onDone={() => setEditing(false)}
             onCancel={() => setEditing(false)}
-            onError={onError}
           />
         </div>
       )}

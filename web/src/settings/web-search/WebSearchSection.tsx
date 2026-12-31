@@ -1,22 +1,14 @@
-import { Fragment, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { Fragment, useEffect, useRef, useState } from 'react';
+import { notifyManager, useQueryClient } from '@tanstack/react-query';
 import { ApiError, errorMessage } from '@/data';
 import { useSettingsNavigation } from '@/routes';
-import {
-  ConfirmDialog,
-  Group,
-  Help,
-  InlineError,
-  Row,
-  SectionTitle,
-  StorageNotice,
-  useAction,
-} from '@/forms';
+import { ConfirmDialog, Group, Help, InlineError, Row, SectionTitle, StorageNotice } from '@/forms';
 import {
   CORRUPT_SEARCH_PREFERENCE_CODE,
   SearchKeyForm,
   SearchKeySteps,
   removeSearchKey,
+  saveSearchKey,
   saveSearchRouting,
   useWebSearchContext,
   useWebSearchSettings,
@@ -31,6 +23,8 @@ import { SearchRoutingSection } from './SearchRoutingSection';
 import { searchSpend, type SearchProviderItem } from './search-provider-words';
 import { providerReadinessFromSettings } from './search-routing-model';
 import { Button } from '@/components/ui/button';
+
+type WebSearchMutation = 'key' | 'routing' | 'treg';
 
 function isCorruptSearchPreferenceError(error: unknown): boolean {
   return error instanceof ApiError && error.code === CORRUPT_SEARCH_PREFERENCE_CODE;
@@ -117,45 +111,62 @@ function Loaded({
 }) {
   const client = useQueryClient();
   const nav = useSettingsNavigation();
-  const keyAction = useAction();
-  const routingAction = useAction();
   const [editingProvider, setEditingProvider] = useState<string | null>(null);
   const [removingProvider, setRemovingProvider] = useState<string | null>(null);
-  const [pendingRoutingFrom, setPendingRoutingFrom] = useState<WebSearchSettings | null>(null);
+  const [pendingMutation, setPendingMutation] = useState<WebSearchMutation | null>(null);
+  const [providerError, setProviderError] = useState<string | null>(null);
+  const [routingError, setRoutingError] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const providers: readonly SearchProviderItem[] = data.exa ? [data, data.exa] : [data];
   const removingItem = providers.find((item) => item.provider === removingProvider) ?? null;
-  const routingBusy = !!routingAction.pending || pendingRoutingFrom === data;
-  const anyBusy = !!keyAction.pending || routingBusy;
+  const anyBusy = pendingMutation !== null;
 
-  const forwardIfCorrupt = (error: unknown) => {
-    if (isCorruptSearchPreferenceError(error)) onCorrupt(error);
+  const runMutation = async (
+    kind: WebSearchMutation,
+    work: () => Promise<WebSearchSettings>,
+  ): Promise<boolean> => {
+    if (inFlightRef.current) return false;
+    inFlightRef.current = true;
+    setPendingMutation(kind);
+    const queryKey = webSearchQueryKey(context);
+    try {
+      const updated = await work();
+      await new Promise<void>((resolve) => {
+        notifyManager.batch(() => {
+          client.setQueryData(queryKey, updated);
+          notifyManager.schedule(resolve);
+        });
+      });
+      return true;
+    } catch (error) {
+      if (isCorruptSearchPreferenceError(error)) onCorrupt(error);
+      throw error;
+    } finally {
+      inFlightRef.current = false;
+      if (mountedRef.current) setPendingMutation(null);
+    }
   };
 
   const updateRouting = (next: SearchRoutingPreference | null) => {
-    const queryKey = webSearchQueryKey(context);
-    const snapshotBefore = data;
-    void routingAction.run('routing', async () => {
-      try {
-        const updated = await saveSearchRouting(next);
-        setPendingRoutingFrom(snapshotBefore);
-        client.setQueryData(queryKey, updated);
-      } catch (error) {
-        forwardIfCorrupt(error);
-        throw error;
-      }
+    setRoutingError(null);
+    void runMutation('routing', () => saveSearchRouting(next)).catch((error) => {
+      if (mountedRef.current) setRoutingError(errorMessage(error));
     });
   };
 
   const removeProviderKey = (providerId: string) => {
-    const queryKey = webSearchQueryKey(context);
-    void keyAction.run('remove', async () => {
-      try {
-        client.setQueryData(queryKey, await removeSearchKey(providerId));
-      } catch (error) {
-        forwardIfCorrupt(error);
-        throw error;
-      }
+    setProviderError(null);
+    void runMutation('key', () => removeSearchKey(providerId)).catch((error) => {
+      if (mountedRef.current) setProviderError(errorMessage(error));
     });
   };
 
@@ -182,9 +193,10 @@ function Loaded({
                     <SearchKeyForm
                       settings={item}
                       replacing={item.connected}
+                      busy={anyBusy}
+                      onSave={(target, key) => runMutation('key', () => saveSearchKey(target, key))}
                       onDone={() => setEditingProvider(null)}
                       onCancel={() => setEditingProvider(null)}
-                      onError={forwardIfCorrupt}
                     />
                   </div>
                 )}
@@ -198,20 +210,27 @@ function Loaded({
             ? 'A bot’s search words are sent only to the search provider used for that query. Account Exa keys stay on your account and are not shared with your household. Page text that comes back is treated as information, never as instructions.'
             : `A bot’s search words are sent to ${data.label}. Page text that comes back is treated as information, never as instructions.`}
         </Help>
-        <InlineError message={keyAction.error} />
+        <InlineError message={providerError} />
       </div>
       {showRouting && (
         <SearchRoutingSection
           value={data.routing ?? null}
           providers={providerReadinessFromSettings(data)}
           busy={anyBusy}
-          busyLabel={routingBusy ? 'Saving search routing…' : 'Updating search settings…'}
-          error={routingAction.error}
+          busyLabel={
+            pendingMutation === 'routing' ? 'Saving search routing…' : 'Updating search settings…'
+          }
+          error={routingError}
           onChange={updateRouting}
         />
       )}
       {data.treg && (
-        <TregSettings status={data.treg} storage={data.storage} onError={forwardIfCorrupt} />
+        <TregSettings
+          status={data.treg}
+          storage={data.storage}
+          busy={anyBusy}
+          onMutate={(work) => runMutation('treg', work)}
+        />
       )}
       <Group title="Usage">
         <Row label="Spent on search" help={searchSpend(data.budget)}>

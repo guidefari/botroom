@@ -3,6 +3,7 @@ export { SearchSetupCard } from './SearchSetupCard';
 export {
   CORRUPT_SEARCH_PREFERENCE_CODE,
   removeSearchKey,
+  saveSearchKey,
   saveSearchRouting,
   useWebSearchContext,
   useWebSearchSettings,

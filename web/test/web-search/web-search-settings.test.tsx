@@ -450,4 +450,160 @@ describe('WebSearchSection integration', () => {
       screen.getByRole('radio', { name: /One provider only/ }).getAttribute('aria-checked'),
     ).toBe('true');
   });
+
+  it('unlocks routing controls when a successful save returns structurally identical cached data', async () => {
+    let returnIdentical = true;
+    const initial = searchPayload({
+      exa: exaPayload({ connected: true, readable: true, last4: '8888' }),
+      routing: { strategy: 'priority', order: ['tavily', 'exa'] },
+    });
+    const { posts } = stubFetch(
+      v1Only((path, body) => {
+        if (path === '/api/v1/web-search/routing' && body && typeof body === 'object') {
+          if (returnIdentical) {
+            returnIdentical = false;
+            return initial;
+          }
+          return {
+            ...initial,
+            routing: (body as { routing: SearchRoutingPreference | null }).routing,
+          };
+        }
+        return initial;
+      }),
+    );
+
+    await renderInRouter(<WebSearchSection />, workspaceForAccount('acct-identical'));
+
+    const blendRadio = await screen.findByRole('radio', { name: /Blend results/ });
+    fireEvent.click(blendRadio);
+
+    await waitFor(() => expect(blendRadio.getAttribute('aria-disabled')).toBeNull());
+    expect(screen.queryByText('Saving search routing…')).toBeNull();
+    expect(screen.getByRole('radio', { name: /Priority order/ }).getAttribute('aria-checked')).toBe(
+      'true',
+    );
+
+    fireEvent.click(blendRadio);
+    await waitFor(() => expect(blendRadio.getAttribute('aria-checked')).toBe('true'));
+    expect(
+      posts()
+        .filter((call) => call.path === '/api/v1/web-search/routing')
+        .map((call) => call.body),
+    ).toEqual([
+      { routing: { strategy: 'blend', order: ['tavily', 'exa'] } },
+      { routing: { strategy: 'blend', order: ['tavily', 'exa'] } },
+    ]);
+  });
+
+  it('serializes slow key saves, Treg toggles, and routing edits so late responses cannot overwrite newer changes', async () => {
+    let state = searchPayload({
+      treg: { connected: true, enabled: false, readable: true, last4: '4321' },
+    });
+    let resolveTavilySave: (() => void) | null = null;
+    let resolveTregToggle: (() => void) | null = null;
+    const { posts } = stubFetch(
+      v1Only((path, body) => {
+        if (path === '/api/v1/web-search/key' && body && typeof body === 'object') {
+          const payload = body as { provider?: string; key?: string; enabled?: boolean };
+          if (payload.provider === 'tavily' && typeof payload.key === 'string') {
+            const savedLast4 = payload.key.slice(-4);
+            return new Promise((resolve) => {
+              resolveTavilySave = () => {
+                state = { ...state, last4: savedLast4 };
+                resolve(state);
+              };
+            });
+          }
+          if (payload.provider === 'treg' && typeof payload.enabled === 'boolean') {
+            const nextEnabled = payload.enabled;
+            return new Promise((resolve) => {
+              resolveTregToggle = () => {
+                state = {
+                  ...state,
+                  treg: { connected: true, enabled: nextEnabled, readable: true, last4: '4321' },
+                };
+                resolve(state);
+              };
+            });
+          }
+        }
+        if (path === '/api/v1/web-search/routing' && body && typeof body === 'object') {
+          state = {
+            ...state,
+            routing: (body as { routing: SearchRoutingPreference | null }).routing,
+          };
+        }
+        return state;
+      }),
+    );
+
+    await renderInRouter(<WebSearchSection />, workspaceForAccount('acct-serial'));
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Replace Tavily key' }));
+    fireEvent.change(screen.getByLabelText('New Tavily API key', { selector: 'input' }), {
+      target: { value: 'tvly-delayed-key-9999' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Check and save' }));
+
+    const blendRadio = screen.getByRole('radio', { name: /Blend results/ });
+    const tregSwitch = screen.getByRole('switch', { name: 'Use Treg' });
+    const addExaButton = screen.getByRole('button', { name: 'Add key for Exa' });
+
+    await waitFor(() => {
+      expect(blendRadio.getAttribute('aria-disabled')).toBe('true');
+      expect(tregSwitch.hasAttribute('disabled')).toBe(true);
+      expect(addExaButton.hasAttribute('disabled')).toBe(true);
+    });
+
+    fireEvent.click(blendRadio);
+    fireEvent.click(tregSwitch);
+    expect(posts().filter((call) => call.path === '/api/v1/web-search/routing')).toEqual([]);
+
+    act(() => {
+      resolveTavilySave?.();
+    });
+    await screen.findByText(/Key ending 9999\. Only your requests use it\./);
+    await waitFor(() => expect(blendRadio.getAttribute('aria-disabled')).toBeNull());
+
+    fireEvent.click(tregSwitch);
+    await waitFor(() => {
+      expect(blendRadio.getAttribute('aria-disabled')).toBe('true');
+      expect(screen.getByRole('button', { name: 'Add key for Exa' }).hasAttribute('disabled')).toBe(
+        true,
+      );
+    });
+
+    fireEvent.click(blendRadio);
+    expect(posts().filter((call) => call.path === '/api/v1/web-search/routing')).toEqual([]);
+
+    act(() => {
+      resolveTregToggle?.();
+    });
+    await waitFor(() => {
+      expect(tregSwitch.getAttribute('aria-checked')).toBe('true');
+      expect(blendRadio.getAttribute('aria-disabled')).toBeNull();
+    });
+
+    fireEvent.click(blendRadio);
+    await waitFor(() => expect(blendRadio.getAttribute('aria-checked')).toBe('true'));
+    expect(tregSwitch.getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText(/Key ending 9999\. Only your requests use it\./)).toBeTruthy();
+
+    expect(
+      posts()
+        .filter((call) => call.path.startsWith('/api/v1/web-search/'))
+        .map((call) => ({ path: call.path, body: call.body })),
+    ).toEqual([
+      {
+        path: '/api/v1/web-search/key',
+        body: { provider: 'tavily', key: 'tvly-delayed-key-9999' },
+      },
+      { path: '/api/v1/web-search/key', body: { provider: 'treg', enabled: true } },
+      {
+        path: '/api/v1/web-search/routing',
+        body: { routing: { strategy: 'blend', order: ['tavily', 'exa'] } },
+      },
+    ]);
+  });
 });

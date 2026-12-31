@@ -55,15 +55,17 @@ export function SearchKeySteps({ settings }: { settings: Pick<WebSearchSettings,
 export function SearchKeyForm({
   settings,
   replacing = false,
+  busy = false,
+  onSave,
   onDone,
   onCancel,
-  onError,
 }: {
   settings: Pick<WebSearchSettings, 'provider' | 'label' | 'verification' | 'verificationNote'>;
   replacing?: boolean;
+  busy?: boolean;
+  onSave?: (provider: string, key: string) => Promise<boolean>;
   onDone: () => void;
   onCancel?: () => void;
-  onError?: (error: unknown) => void;
 }) {
   const client = useQueryClient();
   const context = useWebSearchContext();
@@ -74,20 +76,24 @@ export function SearchKeyForm({
   const inputProps = KEY_INPUT[settings.provider] ?? DEFAULT_KEY_INPUT;
   const idleLabel = firstUse ? 'Save key' : 'Check and save';
   const pendingLabel = firstUse ? 'Saving…' : 'Checking…';
+  const pending = action.pending === 'key';
+  const locked = pending || busy;
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (locked) return;
     const key = value;
     const queryKey = webSearchQueryKey(context);
+    let saved = false;
     void action
       .run('key', async () => {
-        try {
-          client.setQueryData(queryKey, await saveSearchKey(settings.provider, key));
-        } catch (error) {
-          onError?.(error);
-          throw error;
+        if (onSave) {
+          saved = await onSave(settings.provider, key);
+          return;
         }
+        client.setQueryData(queryKey, await saveSearchKey(settings.provider, key));
+        saved = true;
       })
-      .then((saved) => {
+      .then(() => {
         if (!saved) return;
         setValue('');
         onDone();
@@ -111,14 +117,14 @@ export function SearchKeyForm({
           ref={focusOnMount}
         />
         <div className="flex shrink-0 gap-2">
-          <Button type="submit" size="lg" disabled={!!action.pending || !value.trim()}>
-            {action.pending === 'key' ? pendingLabel : idleLabel}
+          <Button type="submit" size="lg" disabled={locked || !value.trim()}>
+            {pending ? pendingLabel : idleLabel}
           </Button>
           {onCancel && (
             <Button
               variant="outline"
               size="lg"
-              disabled={action.pending === 'key'}
+              disabled={locked}
               onClick={() => {
                 setValue('');
                 onCancel();
