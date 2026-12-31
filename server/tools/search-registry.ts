@@ -21,8 +21,8 @@ export type SearchProvider = {
   readonly keyVerification: KeyVerification;
   readonly verificationNote: string;
   readonly microsPerQuery: number;
-  readonly dpa: string;
-  readonly storesResults: 'allowed';
+  readonly dpa?: string;
+  readonly storesResults?: 'allowed';
   readonly price: string;
   readonly setup: SearchProviderSetup;
 };
@@ -64,8 +64,6 @@ const defs: readonly SearchProvider[] = [
     keyVerification: 'first_use',
     verificationNote: 'Saved locally, checked on first use.',
     microsPerQuery: 7_000,
-    dpa: DPA.onRequest,
-    storesResults: 'allowed',
     price: '$10 in free monthly credits on Starter, then $7 per 1,000 Auto searches.',
     setup: {
       keysUrl: 'https://dashboard.exa.ai/api-keys',

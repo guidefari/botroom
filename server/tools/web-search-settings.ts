@@ -47,7 +47,7 @@ function providerSettings(search: WebSearch, account: string, spec: SearchProvid
   };
 }
 
-export function searchSettings(search: WebSearch, account: string) {
+export function searchSettings(search: WebSearch, account: string, hostExaConfigured = false) {
   const spec = searchProvider(DEFAULT_SEARCH_PROVIDER);
   if (!spec) throw new WebSearchError('Unknown search provider.');
   const exaSpec = searchProvider(EXA_SEARCH);
@@ -65,7 +65,7 @@ export function searchSettings(search: WebSearch, account: string) {
       ? {
           exa: {
             ...providerSettings(search, account, exaSpec),
-            hostConfigured: search.hostExaConfigured,
+            hostConfigured: hostExaConfigured,
           },
         }
       : {}),

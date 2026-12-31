@@ -67,6 +67,8 @@ test('search settings preserves top-level Tavily fields and exposes additive Exa
   assert.equal(spec.label, 'Exa');
   assert.equal(spec.base, 'https://api.exa.ai');
   assert.equal(spec.keyVerification, 'first_use');
+  assert.equal(spec.dpa, undefined);
+  assert.equal(spec.storesResults, undefined);
 
   const plain = createFixture();
   const ownerView = plain.search.view('owner');
@@ -123,6 +125,13 @@ test('search settings preserves top-level Tavily fields and exposes additive Exa
   assert.equal(serialized.includes(HOST_EXA_KEY), false);
   assert.equal(serialized.includes(HOST_EXA_KEY.slice(-4)), false);
   assert.equal(serialized.includes('BOTROOM_EXA_API_KEY'), false);
+
+  const withoutHostExa = new HomeBackedSearch(
+    { keys: plain.keys, credentials: plain.credentials },
+    null,
+    null,
+  );
+  assert.equal(withoutHostExa.view('owner').exa?.hostConfigured, false);
 });
 
 test('Exa key add, replace, and remove run locally with zero probes, encrypt at rest, and invalidate only account Exa cache', async (t) => {
@@ -134,15 +143,18 @@ test('Exa key add, replace, and remove run locally with zero probes, encrypt at 
   const keys = new ProviderKeys(db, SECRET);
   const credentials = new Credentials({ db, keys });
   let fetchCalls = 0;
-  const search = new WebSearch({
-    keys,
-    credentials,
-    hostExaConfigured: true,
-    fetch: async () => {
-      fetchCalls++;
-      throw new Error('unexpected remote probe');
+  const search = new HomeBackedSearch(
+    {
+      keys,
+      credentials,
+      fetch: async () => {
+        fetchCalls++;
+        throw new Error('unexpected remote probe');
+      },
     },
-  });
+    null,
+    new ExaSearch({ apiKey: HOST_EXA_KEY }),
+  );
 
   search.cache.set('owner\0exa\0q1', [{ url: 'https://example.test/1' }]);
   search.cache.set('owner\0tavily\0q1', [{ url: 'https://example.test/t' }]);
@@ -311,21 +323,29 @@ test('HTTP web-search settings routes manage Exa keys per account with session a
     models,
     modelChoices: [{ provider: 'openai', id: 'gpt-4.1', name: 'Fixture' }],
     keySecret: SECRET,
-    webSearch: {
-      hostExaConfigured: true,
+  });
+  const webSearch = new HomeBackedSearch(
+    {
+      keys: runtime.webSearch.keys,
+      credentials: runtime.webSearch.credentials,
+      costs: runtime.webSearch.costs,
+      budgets: runtime.webSearch.budgets,
+      periodStart: runtime.webSearch.periodStart,
       fetch: async () => {
         remoteCalls++;
         throw new Error('unexpected remote probe');
       },
     },
-  });
+    null,
+    new ExaSearch({ apiKey: HOST_EXA_KEY }),
+  );
   const access = await createAccess({
     path: join(dir, 'access.sqlite'),
     origin: ORIGIN,
     secret: 'disposable-test-secret-0123456789abcdef',
     ownerLogin: OWNER_LOGIN,
   });
-  const server = createHttpServer(runtime, { access, publicOrigin: ORIGIN });
+  const server = createHttpServer({ ...runtime, webSearch }, { access, publicOrigin: ORIGIN });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address();

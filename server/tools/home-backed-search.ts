@@ -11,6 +11,7 @@ import type { HomeFirecrawl } from './home-firecrawl.ts';
 import { EXA_SEARCH } from './exa-search.ts';
 import type { ExaSearch } from './exa-search.ts';
 import { fenceSafe } from '../trust/index.ts';
+import { searchSettings } from './web-search-settings.ts';
 
 export const HOME_SEARCH = 'home_firecrawl';
 const FALLS_BACK = new Set(['no_key', 'provider_error', 'over_cap']);
@@ -50,13 +51,13 @@ export class HomeBackedSearch extends WebSearch {
     home: Pick<HomeFirecrawl, 'search'> | null,
     exa: Pick<ExaSearch, 'search'> | null = null,
   ) {
-    super(
-      options
-        ? { ...options, hostExaConfigured: options.hostExaConfigured ?? Boolean(exa) }
-        : undefined,
-    );
+    super(options);
     this.#home = home;
     this.#exa = exa;
+  }
+
+  override view(account: string) {
+    return searchSettings(this, account, Boolean(this.#exa));
   }
 
   #recordRunCount(map: Map<string, number>, runKey: string | null): number {
