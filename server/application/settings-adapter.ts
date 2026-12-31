@@ -4,7 +4,12 @@ import { createGuards, denied, notFound } from './application-guards.ts';
 import type { GuardPrivacy, GuardRuntime } from './application-guards.ts';
 import { WORKSPACE_OWNER } from '../access/index.ts';
 import { CARD_CSP, CARD_CSP_SCRIPTLESS, cardDocument, findCard } from '../conversation/index.ts';
-import { IMAGE_TYPES, readSearchPreference, writeSearchPreference } from '../tools/index.ts';
+import {
+  IMAGE_TYPES,
+  ensureSearchPreferencesTable,
+  readSearchPreference,
+  writeSearchPreference,
+} from '../tools/index.ts';
 import { outsideServicesView } from '../policy/index.ts';
 import type { ServicesRuntime } from '../policy/index.ts';
 import type {
@@ -81,6 +86,12 @@ export function createSettingsApplications({
     runtime.openrouter ? runtime.openrouter.catalog(account).catch(() => null) : Promise.resolve();
   const speechScope = (chatId: string | null) =>
     chatId ? { chatId, botId: runtime.store.chat(chatId).botId } : {};
+  if (runtime.store?.db) ensureSearchPreferencesTable(runtime.store.db);
+  const searchView = (
+    account: string,
+    view = feature('webSearch').view(account),
+    routing = readSearchPreference(runtime.store.db, account),
+  ) => ({ ...view, routing });
 
   return createSettingsApplication({
     recheckConnector: (principal, input) =>
@@ -217,32 +228,23 @@ export function createSettingsApplications({
         signal,
         ...speechScope(chatId),
       }),
-    webSearch: (principal) => ({
-      ...feature('webSearch').view(principal.account),
-      routing: readSearchPreference(runtime.store.db, principal.account),
-    }),
+    webSearch: (principal) => searchView(principal.account),
     setSearchKey: async (principal, change) => {
       const search = feature('webSearch');
-      let view: ReturnType<WebSearch['view']>;
-      if ('key' in change) {
-        view = await search.addKey(principal.account, change.provider, change.key);
-      } else {
-        search.setTregEnabled(principal.account, change.enabled);
-        view = search.view(principal.account);
-      }
-      return {
-        ...view,
-        routing: readSearchPreference(runtime.store.db, principal.account),
-      };
+      if ('key' in change)
+        return searchView(
+          principal.account,
+          await search.addKey(principal.account, change.provider, change.key),
+        );
+      search.setTregEnabled(principal.account, change.enabled);
+      return searchView(principal.account);
     },
-    removeSearchKey: (principal, provider) => ({
-      ...feature('webSearch').removeKey(principal.account, provider),
-      routing: readSearchPreference(runtime.store.db, principal.account),
-    }),
+    removeSearchKey: (principal, provider) =>
+      searchView(principal.account, feature('webSearch').removeKey(principal.account, provider)),
     setSearchRouting: (principal, change) => {
       const search = feature('webSearch');
       const routing = writeSearchPreference(runtime.store.db, principal.account, change.routing);
-      return { ...search.view(principal.account), routing };
+      return searchView(principal.account, search.view(principal.account), routing);
     },
     managedConnections: (principal) => feature('appConnections').view(principal.account),
     changeManagedConnection: (principal, input) =>

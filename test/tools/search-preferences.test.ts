@@ -3,12 +3,17 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { WebSearch, type SearchRoutingPreferenceValue } from '../../contracts/index.ts';
 import { parseWebSearch } from '../../contracts/generated/client.generated.mjs';
+import { accountKey, WORKSPACE_OWNER } from '../../server/access/index.ts';
 import { KEEP } from '../../server/store/table-classification.ts';
-import { readSearchPreference, writeSearchPreference } from '../../server/tools/index.ts';
+import {
+  SearchPreferenceError,
+  readSearchPreference,
+  writeSearchPreference,
+} from '../../server/tools/index.ts';
 
 test('search preferences return null before any write and round-trip multi and single provider orders', () => {
   const db = new DatabaseSync(':memory:');
-  assert.equal(readSearchPreference(db, 'owner'), null);
+  assert.equal(readSearchPreference(db, WORKSPACE_OWNER), null);
 
   const preferences: SearchRoutingPreferenceValue[] = [
     { strategy: 'blend', order: ['exa', 'tavily'] },
@@ -16,12 +21,12 @@ test('search preferences return null before any write and round-trip multi and s
     { strategy: 'blend', order: ['tavily'] },
   ];
   for (const preference of preferences) {
-    assert.deepEqual(writeSearchPreference(db, 'owner', preference), preference);
-    assert.deepEqual(readSearchPreference(db, 'owner'), preference);
+    assert.deepEqual(writeSearchPreference(db, WORKSPACE_OWNER, preference), preference);
+    assert.deepEqual(readSearchPreference(db, WORKSPACE_OWNER), preference);
   }
 
-  assert.equal(writeSearchPreference(db, 'owner', null), null);
-  assert.equal(readSearchPreference(db, 'owner'), null);
+  assert.equal(writeSearchPreference(db, WORKSPACE_OWNER, null), null);
+  assert.equal(readSearchPreference(db, WORKSPACE_OWNER), null);
   db.close();
 });
 
@@ -29,46 +34,83 @@ test('search preferences stay isolated by account and classify their table as KE
   const db = new DatabaseSync(':memory:');
   assert.ok('search_routing_preferences' in KEEP);
 
-  writeSearchPreference(db, 'owner', { strategy: 'priority', order: ['exa'] });
-  writeSearchPreference(db, 'account:member-1', {
-    strategy: 'blend',
-    order: ['tavily', 'exa'],
-  });
+  const member1 = accountKey({ owner: false, accountId: 'member-1' });
+  const member2 = accountKey({ owner: false, accountId: 'member-2' });
 
-  assert.deepEqual(readSearchPreference(db, 'owner'), {
+  writeSearchPreference(db, WORKSPACE_OWNER, { strategy: 'priority', order: ['exa'] });
+  writeSearchPreference(db, member1, { strategy: 'blend', order: ['tavily', 'exa'] });
+
+  assert.deepEqual(readSearchPreference(db, WORKSPACE_OWNER), {
     strategy: 'priority',
     order: ['exa'],
   });
-  assert.deepEqual(readSearchPreference(db, 'account:member-1'), {
+  assert.deepEqual(readSearchPreference(db, member1), {
     strategy: 'blend',
     order: ['tavily', 'exa'],
   });
-  assert.equal(readSearchPreference(db, 'account:member-2'), null);
+  assert.equal(readSearchPreference(db, member2), null);
 
-  writeSearchPreference(db, 'owner', null);
-  assert.equal(readSearchPreference(db, 'owner'), null);
-  assert.deepEqual(readSearchPreference(db, 'account:member-1'), {
+  writeSearchPreference(db, WORKSPACE_OWNER, null);
+  assert.equal(readSearchPreference(db, WORKSPACE_OWNER), null);
+  assert.deepEqual(readSearchPreference(db, member1), {
     strategy: 'blend',
     order: ['tavily', 'exa'],
   });
   db.close();
 });
 
-test('search preferences reject invalid accounts and fail safe on malformed rows', () => {
+test('search preferences fail closed on malformed stored rows without exposing raw values and recover on reset', () => {
   const db = new DatabaseSync(':memory:');
-  assert.equal(readSearchPreference(db, 'invalid-account'), null);
-  assert.throws(() => writeSearchPreference(db, 'invalid-account', null), /Signed-in account/);
+  const member = accountKey({ owner: false, accountId: 'member-safe' });
 
-  writeSearchPreference(db, 'owner', { strategy: 'priority', order: ['tavily'] });
-  db.prepare(
-    'UPDATE search_routing_preferences SET provider_order = \'["exa","exa"]\' WHERE account = \'owner\'',
-  ).run();
-  assert.equal(readSearchPreference(db, 'owner'), null);
+  for (const blank of ['', '   ', ' owner ']) {
+    assert.throws(
+      () => readSearchPreference(db, blank),
+      (error: unknown) =>
+        error instanceof SearchPreferenceError &&
+        error.status === 400 &&
+        error.code === 'invalid_account',
+    );
+    assert.throws(
+      () => writeSearchPreference(db, blank, null),
+      (error: unknown) =>
+        error instanceof SearchPreferenceError &&
+        error.status === 400 &&
+        error.code === 'invalid_account',
+    );
+  }
 
-  db.prepare(
-    "UPDATE search_routing_preferences SET provider_order = 'not-json' WHERE account = 'owner'",
-  ).run();
-  assert.equal(readSearchPreference(db, 'owner'), null);
+  writeSearchPreference(db, WORKSPACE_OWNER, { strategy: 'priority', order: ['tavily'] });
+  writeSearchPreference(db, member, { strategy: 'blend', order: ['exa'] });
+
+  const malformedRows: readonly [string, string, string][] = [
+    ['priority', 'not-json-RAW_SECRET_ORDER', 'RAW_SECRET_ORDER'],
+    ['priority', '[]', '[]'],
+    ['priority', '["exa","exa"]', 'exa'],
+    ['priority', '["RAW_UNKNOWN_PROVIDER"]', 'RAW_UNKNOWN_PROVIDER'],
+    ['priority', '{"provider":"tavily"}', 'tavily'],
+    ['RAW_BAD_STRATEGY', '["tavily"]', 'RAW_BAD_STRATEGY'],
+  ];
+  db.exec('PRAGMA ignore_check_constraints = ON');
+  for (const [strategy, rawOrder, sentinel] of malformedRows) {
+    db.prepare(
+      'UPDATE search_routing_preferences SET strategy = ?, provider_order = ? WHERE account = ?',
+    ).run(strategy, rawOrder, WORKSPACE_OWNER);
+    assert.throws(
+      () => readSearchPreference(db, WORKSPACE_OWNER),
+      (error: unknown) =>
+        error instanceof SearchPreferenceError &&
+        error.status === 503 &&
+        error.code === 'corrupt_search_preference' &&
+        !error.message.includes(sentinel),
+    );
+  }
+  db.exec('PRAGMA ignore_check_constraints = OFF');
+  assert.deepEqual(readSearchPreference(db, member), { strategy: 'blend', order: ['exa'] });
+
+  assert.equal(writeSearchPreference(db, WORKSPACE_OWNER, null), null);
+  assert.equal(readSearchPreference(db, WORKSPACE_OWNER), null);
+  assert.deepEqual(readSearchPreference(db, member), { strategy: 'blend', order: ['exa'] });
   db.close();
 });
 

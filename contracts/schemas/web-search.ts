@@ -18,8 +18,7 @@ export const SearchRoutingPreference = z.strictObject({
     .min(1)
     .max(2)
     .refine(
-      (order): order is SearchProviderOrderValue =>
-        (order.length === 1 || order.length === 2) && new Set(order).size === order.length,
+      (order): order is SearchProviderOrderValue => new Set(order).size === order.length,
       'Choose distinct search providers.',
     ),
 });

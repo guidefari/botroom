@@ -788,4 +788,24 @@ test('web search routing enforces session auth, isolates accounts, validates inp
     strategy: 'blend',
     order: ['tavily', 'exa'],
   });
+
+  h.runtime.store.db
+    .prepare(
+      "INSERT INTO search_routing_preferences(account, strategy, provider_order, updated) VALUES('owner', 'priority', 'not-json-CORRUPT_SENTINEL', 1)",
+    )
+    .run();
+  const corruptRead = await h.call(readPath, { auth: h.owner });
+  assert.equal(corruptRead.status, 503, JSON.stringify(corruptRead.body));
+  assert.equal(corruptRead.body.error.code, 'unavailable');
+  assert.equal(corruptRead.body.error.reason, 'corrupt_search_preference');
+  assert.doesNotMatch(JSON.stringify(corruptRead.body), /CORRUPT_SENTINEL/);
+  assert.deepEqual(parseWebSearch((await h.call(readPath, { auth: h.naledi })).body.data).routing, {
+    strategy: 'blend',
+    order: ['tavily', 'exa'],
+  });
+
+  const recovered = await h.call(routingPath, { auth: h.owner, json: { routing: null } });
+  assert.equal(recovered.status, 200, JSON.stringify(recovered.body));
+  assert.equal(parseWebSearch(recovered.body.data).routing, null);
+  assert.equal(parseWebSearch((await h.call(readPath, { auth: h.owner })).body.data).routing, null);
 });

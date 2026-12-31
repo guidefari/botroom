@@ -11291,7 +11291,7 @@
       "identity_permission_ref": "session only: no token scope reaches it (access/token-scope.ts, D-706, D-711); the session is checked again after",
       "effect": "inspect",
       "revision_idempotency_ref": "read",
-      "status_representation_ref": "200 WebSearch; 403"
+      "status_representation_ref": "200 WebSearch; 403; 503"
     },
     {
       "channel": "user_api",
