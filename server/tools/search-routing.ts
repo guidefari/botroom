@@ -1,5 +1,5 @@
 import { Context, Effect, Layer, Match, Schema } from 'effect';
-import { interleaveProviderBatches } from './web-search-query.ts';
+import { dedupeUrlKey, interleaveProviderBatches, normaliseUrl } from './web-search-query.ts';
 import type {
   CheckedQuery,
   ProviderResult,
@@ -26,9 +26,7 @@ export const DEFAULT_SEARCH_ROUTING_PREFERENCE: SearchRoutingPreference = {
   order: ['tavily', 'exa'],
 };
 
-const NonBlankAccount = Schema.NonEmptyString.pipe(
-  Schema.check(Schema.makeFilter((v) => v.trim().length > 0, { expected: 'non-blank account' })),
-);
+const TrimmedAccount = Schema.NonEmptyString.pipe(Schema.check(Schema.isTrimmed()));
 
 export const ProviderFailureRecord = Schema.Struct({
   provider: PublicSearchProvider,
@@ -39,24 +37,24 @@ export const ProviderFailureRecord = Schema.Struct({
 });
 export interface ProviderFailureRecord extends Schema.Schema.Type<typeof ProviderFailureRecord> {}
 
-export class SearchDeniedError extends Schema.TaggedError<SearchDeniedError>()(
-  'SearchDeniedError',
-  {
-    reason: Schema.Literals(['policy', 'budget', 'overall']),
-    message: Schema.String,
-    provider: Schema.optionalKey(PublicSearchProvider),
-  },
-) {}
+export class SearchDeniedError extends Schema.TaggedError<
+  SearchDeniedError,
+  { readonly brand: unique symbol }
+>()('SearchDeniedError', {
+  reason: Schema.Literals(['policy', 'budget', 'overall']),
+  message: Schema.String,
+  provider: Schema.optionalKey(PublicSearchProvider),
+}) {}
 
-export class SearchProvidersFailedError extends Schema.TaggedError<SearchProvidersFailedError>()(
-  'SearchProvidersFailedError',
-  {
-    strategy: SearchRoutingStrategy,
-    tried: Schema.Array(PublicSearchProvider),
-    failures: Schema.Array(ProviderFailureRecord),
-    message: Schema.String,
-  },
-) {}
+export class SearchProvidersFailedError extends Schema.TaggedError<
+  SearchProvidersFailedError,
+  { readonly brand: unique symbol }
+>()('SearchProvidersFailedError', {
+  strategy: SearchRoutingStrategy,
+  tried: Schema.Array(PublicSearchProvider),
+  failures: Schema.Array(ProviderFailureRecord),
+  message: Schema.String,
+}) {}
 
 export type SearchRoutingError =
   | Schema.SchemaError
@@ -141,6 +139,41 @@ export interface SearchRoutingInterface {
 export class SearchRouting extends Context.Service<SearchRouting, SearchRoutingInterface>()(
   '@botroom/tools/SearchRouting',
 ) {}
+
+const withAbortSignal = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  signal: AbortSignal | undefined,
+): Effect.Effect<A, E, R> => {
+  if (!signal) return effect;
+  if (signal.aborted) return Effect.interrupt;
+  const onAbort = Effect.callback<never>((resume) => {
+    if (signal.aborted) {
+      resume(Effect.interrupt);
+      return;
+    }
+    const handler = () => resume(Effect.interrupt);
+    signal.addEventListener('abort', handler, { once: true });
+    return Effect.sync(() => signal.removeEventListener('abort', handler));
+  });
+  return Effect.raceFirst(effect, onAbort);
+};
+
+const blendWinnerProvider = (
+  successes: ReadonlyArray<{
+    readonly provider: PublicSearchProvider;
+    readonly results: ReadonlyArray<ProviderResult>;
+  }>,
+  firstUrl: string,
+): PublicSearchProvider | undefined => {
+  const firstKey = dedupeUrlKey(firstUrl);
+  return successes.find((entry) =>
+    entry.results.some((item) => {
+      if (!item || typeof item !== 'object') return false;
+      const url = normaliseUrl(item.url);
+      return url !== null && dedupeUrlKey(url) === firstKey;
+    }),
+  )?.provider;
+};
 
 export const makeSearchProvidersLayer = (
   config: SearchProvidersConfig,
@@ -232,7 +265,6 @@ export const makeSearchRouting: Effect.Effect<SearchRoutingInterface, never, Sea
       scope: SearchScope,
       listResults: ResultLister,
     ) {
-      if (scope.signal?.aborted) return yield* Effect.interrupt;
       const outcomes = yield* Effect.forEach(
         preference.order,
         (provider) =>
@@ -280,12 +312,17 @@ export const makeSearchRouting: Effect.Effect<SearchRoutingInterface, never, Sea
       const nonEmpty = successes.filter((entry) => entry.results.length > 0);
       const merged = interleaveProviderBatches(nonEmpty.map((entry) => entry.results));
       const results = listResults(merged, runScope, query.maxResults);
-      if (results.length > 0) {
+      const allCached = successes.every((entry) => entry.cached);
+      const firstResult = results[0];
+      if (firstResult) {
         return {
           status: 'ok',
-          provider: nonEmpty[0]?.provider ?? firstSuccess.provider,
+          provider:
+            blendWinnerProvider(nonEmpty, firstResult.url) ??
+            nonEmpty[0]?.provider ??
+            firstSuccess.provider,
           tried,
-          cached: nonEmpty.every((entry) => entry.cached),
+          cached: allCached,
           results,
         } satisfies RoutedSearchResult;
       }
@@ -293,27 +330,27 @@ export const makeSearchRouting: Effect.Effect<SearchRoutingInterface, never, Sea
         status: 'no_results',
         provider: firstSuccess.provider,
         tried,
-        cached: successes.every((entry) => entry.cached),
+        cached: allCached,
       } satisfies RoutedSearchResult;
     });
 
     const search = Effect.fn('SearchRouting.search')(function* (request: PublicSearchRequest) {
-      const account = yield* Schema.decodeUnknownEffect(NonBlankAccount)(request.account);
-      const preference = yield* Schema.decodeUnknownEffect(SearchRoutingPreference)(
-        request.preference,
-      );
+      const account = yield* Schema.decodeEffect(TrimmedAccount)(request.account);
+      const preference = yield* Schema.decodeEffect(SearchRoutingPreference)(request.preference);
       const scope = request.scope ?? {};
-      if (scope.signal?.aborted) return yield* Effect.interrupt;
-      yield* providers.authorize({ account, query: request.query, preference, scope });
-      return yield* Match.value(preference.strategy).pipe(
-        Match.when('priority', () =>
-          runPriority(account, request.query, preference, scope, request.listResults),
-        ),
-        Match.when('blend', () =>
-          runBlend(account, request.query, preference, scope, request.listResults),
-        ),
-        Match.exhaustive,
-      );
+      const dispatch = Effect.gen(function* () {
+        yield* providers.authorize({ account, query: request.query, preference, scope });
+        return yield* Match.value(preference.strategy).pipe(
+          Match.when('priority', () =>
+            runPriority(account, request.query, preference, scope, request.listResults),
+          ),
+          Match.when('blend', () =>
+            runBlend(account, request.query, preference, scope, request.listResults),
+          ),
+          Match.exhaustive,
+        );
+      });
+      return yield* withAbortSignal(dispatch, scope.signal);
     });
 
     return SearchRouting.of({ search });

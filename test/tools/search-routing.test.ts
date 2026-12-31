@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import {
   Cause,
@@ -30,12 +31,15 @@ import type {
   ProviderSearchInput,
   ProviderSearchOutcome,
   PublicSearchProvider,
+  PublicSearchRequest,
   RoutedSearchResult,
   SearchProvidersConfig,
   SearchRoutingError,
 } from '../../server/tools/search-routing.ts';
 
 const TEST_SECRET = 'test-secret-that-is-long-enough-1234';
+
+type OkRoutedSearchResult = Extract<RoutedSearchResult, { readonly status: 'ok' }>;
 
 function createWebSearch(): WebSearch {
   const db = new DatabaseSync(':memory:');
@@ -51,6 +55,17 @@ function checkedQuery(query: string, maxResults = 5): CheckedQuery {
   if ('problem' in checked) throw new Error(checked.problem);
   return checked;
 }
+
+const searchEffect = Effect.fn('Test.search')(function* (request: PublicSearchRequest) {
+  const routing = yield* SearchRouting;
+  return yield* routing.search(request);
+});
+
+const hangUntilInterrupted = (started: Deferred.Deferred<void>, interrupted: Ref.Ref<boolean>) =>
+  Deferred.succeed(started, undefined).pipe(
+    Effect.andThen(Effect.never),
+    Effect.onInterrupt(() => Ref.set(interrupted, true)),
+  );
 
 function expectFailure(
   exit: Exit.Exit<RoutedSearchResult, SearchRoutingError>,
@@ -71,7 +86,22 @@ function expectSuccess(
   return exit.value;
 }
 
-test('rejects invalid preferences and blank accounts before calling authorize or providers', async () => {
+function expectOkResult(result: RoutedSearchResult): OkRoutedSearchResult {
+  assert.equal(result.status, 'ok');
+  if (result.status !== 'ok') throw new Error('Expected ok');
+  return result;
+}
+
+function expectOk(exit: Exit.Exit<RoutedSearchResult, SearchRoutingError>): OkRoutedSearchResult {
+  return expectOkResult(expectSuccess(exit));
+}
+
+function expectInterrupted(exit: Exit.Exit<RoutedSearchResult, SearchRoutingError>) {
+  assert.equal(Exit.isFailure(exit), true);
+  if (Exit.isFailure(exit)) assert.equal(Cause.hasInterrupts(exit.cause), true);
+}
+
+test('rejects invalid preferences, blank accounts, and whitespace-padded accounts before calling authorize or providers', async () => {
   assert.deepEqual(DEFAULT_SEARCH_ROUTING_PREFERENCE, {
     strategy: 'priority',
     order: ['tavily', 'exa'],
@@ -91,63 +121,50 @@ test('rejects invalid preferences and blank accounts before calling authorize or
   const listResults = webSearch.listResults.bind(webSearch);
   const calls: PublicSearchProvider[] = [];
   let authorizeCalls = 0;
-  const runtime = ManagedRuntime.make(
-    routingLayer({
-      authorize: () =>
-        Effect.sync(() => {
-          authorizeCalls += 1;
-        }),
-      providers: {
-        tavily: () =>
-          Effect.sync(() => {
-            calls.push('tavily');
-            return { status: 'ok', results: [], cached: false };
-          }),
-        exa: () =>
-          Effect.sync(() => {
-            calls.push('exa');
-            return { status: 'ok', results: [], cached: false };
-          }),
-      },
+  const recordProvider = (provider: PublicSearchProvider) =>
+    Effect.fn(`TestInvalid.${provider}`)(function* () {
+      calls.push(provider);
+      return { status: 'ok', results: [], cached: false } satisfies ProviderSearchOutcome;
+    });
+  const layer = routingLayer({
+    authorize: Effect.fn('TestInvalid.authorize')(function* () {
+      authorizeCalls += 1;
     }),
-  );
+    providers: {
+      tavily: recordProvider('tavily'),
+      exa: recordProvider('exa'),
+    },
+  });
 
-  try {
-    for (const bad of [
-      {
-        account: 'acct-1',
-        preference: {
-          strategy: 'priority',
-          order: ['tavily', 'tavily'],
-        } satisfies SearchRoutingPreference,
-      },
-      {
-        account: 'acct-1',
-        preference: { strategy: 'blend', order: [] } satisfies SearchRoutingPreference,
-      },
-      {
-        account: '   ',
-        preference: { strategy: 'priority', order: ['tavily'] } satisfies SearchRoutingPreference,
-      },
-    ]) {
-      const exit = await runtime.runPromiseExit(
-        Effect.gen(function* () {
-          const routing = yield* SearchRouting;
-          return yield* routing.search({
+  const badRequests: ReadonlyArray<{
+    readonly account: string;
+    readonly preference: SearchRoutingPreference;
+  }> = [
+    { account: 'acct-1', preference: { strategy: 'priority', order: ['tavily', 'tavily'] } },
+    { account: 'acct-1', preference: { strategy: 'blend', order: [] } },
+    ...['', '   ', ' acct-1', 'acct-1 ', '  acct-1  '].map((account) => ({
+      account,
+      preference: { strategy: 'priority', order: ['tavily'] } satisfies SearchRoutingPreference,
+    })),
+  ];
+
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      for (const bad of badRequests) {
+        const exit = yield* Effect.exit(
+          searchEffect({
             account: bad.account,
             query: checkedQuery('effect v4'),
             preference: bad.preference,
             listResults,
-          });
-        }),
-      );
-      assert.equal(expectFailure(exit)._tag, 'SchemaError');
-    }
-    assert.equal(authorizeCalls, 0);
-    assert.equal(calls.length, 0);
-  } finally {
-    await runtime.dispose();
-  }
+          }),
+        );
+        assert.equal(expectFailure(exit)._tag, 'SchemaError');
+      }
+    }).pipe(Effect.provide(layer)),
+  );
+  assert.equal(authorizeCalls, 0);
+  assert.equal(calls.length, 0);
 });
 
 test('priority strategy falls back on junk-only primary results, no_key, and provider_error while preserving WebSearch source IDs', async () => {
@@ -160,7 +177,7 @@ test('priority strategy falls back on junk-only primary results, no_key, and pro
   };
 
   const makeOp = (provider: PublicSearchProvider) =>
-    Effect.fn(`TestProvider.${provider}`)(function* (
+    Effect.fn(`TestPriority.${provider}`)(function* (
       _input: ProviderSearchInput,
     ): Effect.fn.Return<ProviderSearchOutcome, SearchDeniedError> {
       calls.push(provider);
@@ -209,70 +226,60 @@ test('priority strategy falls back on junk-only primary results, no_key, and pro
       );
     });
 
-  const runtime = ManagedRuntime.make(
-    routingLayer({ providers: { tavily: makeOp('tavily'), exa: makeOp('exa') } }),
+  const layer = routingLayer({ providers: { tavily: makeOp('tavily'), exa: makeOp('exa') } });
+  const runPriority = (query: string, rootRunId: string) =>
+    Effect.exit(
+      searchEffect({
+        account: 'acct-a',
+        query: checkedQuery(query),
+        preference: { strategy: 'priority', order: ['tavily', 'exa'] },
+        scope: { rootRunId },
+        listResults,
+      }),
+    );
+
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const first = expectOk(yield* runPriority('primary wins', 'run-p1'));
+      assert.equal(first.provider, 'tavily');
+      assert.deepEqual(first.tried, ['tavily']);
+      assert.equal(first.cached, true);
+      assert.equal(first.results[0]?.id, 'S1');
+      assert.deepEqual(calls, ['tavily']);
+
+      calls.length = 0;
+      modeByProvider.tavily = 'junk';
+      modeByProvider.exa = 'ok';
+      const junkFallback = expectOk(yield* runPriority('junk primary', 'run-junk'));
+      assert.equal(junkFallback.provider, 'exa');
+      assert.deepEqual(junkFallback.tried, ['tavily', 'exa']);
+      assert.equal(junkFallback.results[0]?.id, 'S1');
+      assert.equal(junkFallback.results[0]?.url, 'https://example.com/exa/item');
+
+      modeByProvider.tavily = 'junk';
+      modeByProvider.exa = 'no_key';
+      const emptyPreserved = expectSuccess(yield* runPriority('empty primary', 'run-empty'));
+      assert.equal(emptyPreserved.status, 'no_results');
+      assert.equal(emptyPreserved.provider, 'tavily');
+      assert.equal(emptyPreserved.cached, true);
+      assert.deepEqual(emptyPreserved.tried, ['tavily', 'exa']);
+
+      modeByProvider.tavily = 'error';
+      modeByProvider.exa = 'no_key';
+      const failed = expectFailure(yield* runPriority('all failed', 'run-fail'));
+      assert.equal(failed._tag, 'SearchProvidersFailedError');
+      if (failed._tag === 'SearchProvidersFailedError') {
+        assert.equal(failed.strategy, 'priority');
+        assert.deepEqual(
+          failed.failures.map((f) => f.status),
+          ['provider_error', 'no_key'],
+        );
+      }
+    }).pipe(Effect.provide(layer)),
   );
-
-  try {
-    const runPriority = (query: string, rootRunId: string) =>
-      runtime.runPromiseExit(
-        Effect.gen(function* () {
-          const routing = yield* SearchRouting;
-          return yield* routing.search({
-            account: 'acct-a',
-            query: checkedQuery(query),
-            preference: { strategy: 'priority', order: ['tavily', 'exa'] },
-            scope: { rootRunId },
-            listResults,
-          });
-        }),
-      );
-
-    const first = expectSuccess(await runPriority('primary wins', 'run-p1'));
-    assert.equal(first.status, 'ok');
-    if (first.status !== 'ok') throw new Error('Expected ok');
-    assert.equal(first.provider, 'tavily');
-    assert.deepEqual(first.tried, ['tavily']);
-    assert.equal(first.cached, true);
-    assert.equal(first.results[0]?.id, 'S1');
-    assert.deepEqual(calls, ['tavily']);
-
-    calls.length = 0;
-    modeByProvider.tavily = 'junk';
-    modeByProvider.exa = 'ok';
-    const junkFallback = expectSuccess(await runPriority('junk primary', 'run-junk'));
-    assert.equal(junkFallback.status, 'ok');
-    if (junkFallback.status !== 'ok') throw new Error('Expected ok');
-    assert.equal(junkFallback.provider, 'exa');
-    assert.deepEqual(junkFallback.tried, ['tavily', 'exa']);
-    assert.equal(junkFallback.results[0]?.id, 'S1');
-    assert.equal(junkFallback.results[0]?.url, 'https://example.com/exa/item');
-
-    modeByProvider.tavily = 'junk';
-    modeByProvider.exa = 'no_key';
-    const emptyPreserved = expectSuccess(await runPriority('empty primary', 'run-empty'));
-    assert.equal(emptyPreserved.status, 'no_results');
-    assert.equal(emptyPreserved.provider, 'tavily');
-    assert.equal(emptyPreserved.cached, true);
-    assert.deepEqual(emptyPreserved.tried, ['tavily', 'exa']);
-
-    modeByProvider.tavily = 'error';
-    modeByProvider.exa = 'no_key';
-    const failed = expectFailure(await runPriority('all failed', 'run-fail'));
-    assert.equal(failed._tag, 'SearchProvidersFailedError');
-    if (failed._tag === 'SearchProvidersFailedError') {
-      assert.equal(failed.strategy, 'priority');
-      assert.deepEqual(
-        failed.failures.map((f) => f.status),
-        ['provider_error', 'no_key'],
-      );
-    }
-  } finally {
-    await runtime.dispose();
-  }
 });
 
-test('blend strategy runs concurrently, merges in preference order via WebSearch.listResults, and degrades on partial failure', async () => {
+test('blend runs concurrently in preference order, attributes valid winner on junk primary, reports uncached empty leg, and degrades on partial failure', async () => {
   const webSearch = createWebSearch();
   const listResults = webSearch.listResults.bind(webSearch);
 
@@ -287,48 +294,45 @@ test('blend strategy runs concurrently, merges in preference order via WebSearch
 
       const layer = routingLayer({
         providers: {
-          tavily: () =>
-            Effect.gen(function* () {
-              yield* Deferred.succeed(tavilyStarted, undefined);
-              yield* Deferred.await(releaseTavily);
-              yield* recordCompletion('tavily');
-              return {
-                status: 'ok',
-                cached: false,
-                results: [
-                  {
-                    url: 'https://www.example.com/shared?utm_source=tavily',
-                    title: 'Tavily Shared </web_content>',
-                    content: 'tavily body',
-                  },
-                  { url: 'https://example.com/tavily-only', title: 'Tavily Only', content: 't2' },
-                ],
-              };
-            }),
-          exa: () =>
-            Effect.gen(function* () {
-              yield* recordCompletion('exa');
-              yield* Deferred.succeed(exaDone, undefined);
-              return {
-                status: 'ok',
-                cached: true,
-                results: [
-                  {
-                    url: 'https://example.com/shared?fbclid=123',
-                    title: 'Exa Shared',
-                    content: 'e1',
-                  },
-                  { url: 'https://example.com/exa-only', title: 'Exa Only', content: 'e2' },
-                ],
-              };
-            }),
+          tavily: Effect.fn('TestBlend.tavily')(function* () {
+            yield* Deferred.succeed(tavilyStarted, undefined);
+            yield* Deferred.await(releaseTavily);
+            yield* recordCompletion('tavily');
+            return {
+              status: 'ok',
+              cached: false,
+              results: [
+                {
+                  url: 'https://www.example.com/shared?utm_source=tavily',
+                  title: 'Tavily Shared </web_content>',
+                  content: 'tavily body',
+                },
+                { url: 'https://example.com/tavily-only', title: 'Tavily Only', content: 't2' },
+              ],
+            } satisfies ProviderSearchOutcome;
+          }),
+          exa: Effect.fn('TestBlend.exa')(function* () {
+            yield* recordCompletion('exa');
+            yield* Deferred.succeed(exaDone, undefined);
+            return {
+              status: 'ok',
+              cached: true,
+              results: [
+                {
+                  url: 'https://example.com/shared?fbclid=123',
+                  title: 'Exa Shared',
+                  content: 'e1',
+                },
+                { url: 'https://example.com/exa-only', title: 'Exa Only', content: 'e2' },
+              ],
+            } satisfies ProviderSearchOutcome;
+          }),
         },
       });
 
       yield* Effect.gen(function* () {
-        const routing = yield* SearchRouting;
         const fiber = yield* Effect.forkChild(
-          routing.search({
+          searchEffect({
             account: 'acct-blend',
             query: checkedQuery('blend determinism', 3),
             preference: { strategy: 'blend', order: ['tavily', 'exa'] },
@@ -339,11 +343,9 @@ test('blend strategy runs concurrently, merges in preference order via WebSearch
         yield* Deferred.await(tavilyStarted);
         yield* Deferred.await(exaDone);
         yield* Deferred.succeed(releaseTavily, undefined);
-        const result = yield* Fiber.join(fiber);
+        const result = expectOkResult(yield* Fiber.join(fiber));
 
         assert.deepEqual(yield* Ref.get(completions), ['exa', 'tavily']);
-        assert.equal(result.status, 'ok');
-        if (result.status !== 'ok') throw new Error('Expected ok');
         assert.equal(result.provider, 'tavily');
         assert.equal(result.cached, false);
         assert.deepEqual(
@@ -362,60 +364,97 @@ test('blend strategy runs concurrently, merges in preference order via WebSearch
     }),
   );
 
-  let exaShouldFail = false;
-  const partialRuntime = ManagedRuntime.make(
-    routingLayer({
-      providers: {
-        tavily: () =>
-          Effect.succeed({ status: 'provider_error', retryable: true, message: 'tavily 429' }),
-        exa: () =>
-          Effect.succeed(
-            exaShouldFail
-              ? { status: 'no_key', reason: 'rejected', message: 'exa 401' }
-              : {
-                  status: 'ok',
-                  cached: true,
-                  results: [{ url: 'https://example.com/exa-survives', title: 'Exa Survives' }],
-                },
-          ),
+  const scenarios: Readonly<
+    Record<
+      'junk_primary' | 'uncached_empty' | 'partial_fail' | 'all_fail',
+      Readonly<Record<PublicSearchProvider, ProviderSearchOutcome>>
+    >
+  > = {
+    junk_primary: {
+      tavily: { status: 'ok', cached: true, results: [{ url: 'javascript:alert(1)', title: 'J' }] },
+      exa: {
+        status: 'ok',
+        cached: true,
+        results: [{ url: 'https://example.com/exa-valid', title: 'Exa Valid' }],
       },
-    }),
-  );
-  try {
-    const runBlend = (rootRunId: string) =>
-      partialRuntime.runPromiseExit(
-        Effect.gen(function* () {
-          const routing = yield* SearchRouting;
-          return yield* routing.search({
-            account: 'acct-blend-partial',
-            query: checkedQuery('partial blend'),
-            preference: { strategy: 'blend', order: ['tavily', 'exa'] },
-            scope: { rootRunId },
-            listResults,
-          });
+    },
+    uncached_empty: {
+      tavily: {
+        status: 'ok',
+        cached: true,
+        results: [{ url: 'https://example.com/cached-hit', title: 'Cached Hit' }],
+      },
+      exa: { status: 'ok', cached: false, results: [] },
+    },
+    partial_fail: {
+      tavily: { status: 'provider_error', retryable: true, message: 'tavily 429' },
+      exa: {
+        status: 'ok',
+        cached: true,
+        results: [{ url: 'https://example.com/exa-survives', title: 'Exa Survives' }],
+      },
+    },
+    all_fail: {
+      tavily: { status: 'provider_error', retryable: true, message: 'tavily 429' },
+      exa: { status: 'no_key', reason: 'rejected', message: 'exa 401' },
+    },
+  };
+  let activeScenario: keyof typeof scenarios = 'junk_primary';
+  let listResultsCalls = 0;
+  const countingLister = (raw: ProviderResult[], scope: string | null, max: number) => {
+    listResultsCalls += 1;
+    return webSearch.listResults(raw, scope, max);
+  };
+  const scenarioProvider = (provider: PublicSearchProvider) =>
+    Effect.fn(`TestBlendScenario.${provider}`)(() =>
+      Effect.sync(() => scenarios[activeScenario][provider]),
+    );
+  const scenarioLayer = routingLayer({
+    providers: { tavily: scenarioProvider('tavily'), exa: scenarioProvider('exa') },
+  });
+  const runCase = (scenario: keyof typeof scenarios, rootRunId: string) =>
+    Effect.suspend(() => {
+      activeScenario = scenario;
+      listResultsCalls = 0;
+      return Effect.exit(
+        searchEffect({
+          account: 'acct-blend-cases',
+          query: checkedQuery('blend edge'),
+          preference: { strategy: 'blend', order: ['tavily', 'exa'] },
+          scope: { rootRunId },
+          listResults: countingLister,
         }),
       );
+    });
 
-    const partial = expectSuccess(await runBlend('run-blend-partial'));
-    assert.equal(partial.status, 'ok');
-    if (partial.status !== 'ok') throw new Error('Expected ok');
-    assert.equal(partial.provider, 'exa');
-    assert.equal(partial.cached, true);
-    assert.equal(partial.results[0]?.id, 'S1');
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const junkPrimary = expectOk(yield* runCase('junk_primary', 'run-blend-junk'));
+      assert.equal(junkPrimary.provider, 'exa');
+      assert.equal(junkPrimary.cached, true);
+      assert.equal(junkPrimary.results[0]?.id, 'S1');
+      assert.equal(listResultsCalls, 1);
 
-    exaShouldFail = true;
-    const failed = expectFailure(await runBlend('run-blend-fail'));
-    assert.equal(failed._tag, 'SearchProvidersFailedError');
-    if (failed._tag === 'SearchProvidersFailedError') {
-      assert.equal(failed.strategy, 'blend');
-      assert.deepEqual(
-        failed.failures.map((f) => f.status),
-        ['provider_error', 'no_key'],
-      );
-    }
-  } finally {
-    await partialRuntime.dispose();
-  }
+      const uncachedEmpty = expectOk(yield* runCase('uncached_empty', 'run-blend-uncached'));
+      assert.equal(uncachedEmpty.provider, 'tavily');
+      assert.equal(uncachedEmpty.cached, false);
+      assert.equal(listResultsCalls, 1);
+
+      const partial = expectOk(yield* runCase('partial_fail', 'run-blend-partial'));
+      assert.equal(partial.provider, 'exa');
+      assert.equal(partial.cached, true);
+
+      const failed = expectFailure(yield* runCase('all_fail', 'run-blend-fail'));
+      assert.equal(failed._tag, 'SearchProvidersFailedError');
+      if (failed._tag === 'SearchProvidersFailedError') {
+        assert.equal(failed.strategy, 'blend');
+        assert.deepEqual(
+          failed.failures.map((f) => f.status),
+          ['provider_error', 'no_key'],
+        );
+      }
+    }).pipe(Effect.provide(scenarioLayer)),
+  );
 });
 
 test('reorders providers and switches strategies on one stable runtime layer without rebuilding, reusing WebSearch source IDs', async () => {
@@ -429,25 +468,24 @@ test('reorders providers and switches strategies on one stable runtime layer wit
     Effect.sync(() => {
       layerBuilds += 1;
       return SearchProviders.of({
-        authorize: () => Effect.void,
-        search: (provider) =>
-          Effect.sync(() => {
-            calls.push(provider);
-            const results: ReadonlyArray<ProviderResult> =
-              provider === 'tavily'
-                ? [
-                    { url: 'https://example.com/common', title: 'Common From Tavily' },
-                    { url: 'https://example.com/tavily-2', title: 'Tavily Two' },
-                  ]
-                : [
-                    {
-                      url: 'https://www.example.com/common?utm_medium=cpc',
-                      title: 'Common From Exa',
-                    },
-                    { url: 'https://example.com/exa-2', title: 'Exa Two' },
-                  ];
-            return { status: 'ok', results, cached: false };
-          }),
+        authorize: Effect.fn('TestReorder.authorize')(() => Effect.void),
+        search: Effect.fn('TestReorder.search')(function* (provider) {
+          calls.push(provider);
+          const results: ReadonlyArray<ProviderResult> =
+            provider === 'tavily'
+              ? [
+                  { url: 'https://example.com/common', title: 'Common From Tavily' },
+                  { url: 'https://example.com/tavily-2', title: 'Tavily Two' },
+                ]
+              : [
+                  {
+                    url: 'https://www.example.com/common?utm_medium=cpc',
+                    title: 'Common From Exa',
+                  },
+                  { url: 'https://example.com/exa-2', title: 'Exa Two' },
+                ];
+          return { status: 'ok', results, cached: false } satisfies ProviderSearchOutcome;
+        }),
       });
     }),
   );
@@ -457,23 +495,21 @@ test('reorders providers and switches strategies on one stable runtime layer wit
   try {
     const run = (preference: SearchRoutingPreference, rootRunId: string) =>
       runtime.runPromise(
-        Effect.gen(function* () {
-          const routing = yield* SearchRouting;
-          return yield* routing.search({
-            account: 'acct-owner',
-            query: checkedQuery('reorder', 2),
-            preference,
-            scope: { rootRunId },
-            listResults,
-          });
+        searchEffect({
+          account: 'acct-owner',
+          query: checkedQuery('reorder', 2),
+          preference,
+          scope: { rootRunId },
+          listResults,
         }),
       );
 
-    const p1 = await run({ strategy: 'priority', order: ['tavily', 'exa'] }, 'run-shared');
-    const p2 = await run({ strategy: 'priority', order: ['exa', 'tavily'] }, 'run-shared');
-    assert.equal(p1.status, 'ok');
-    assert.equal(p2.status, 'ok');
-    if (p1.status !== 'ok' || p2.status !== 'ok') throw new Error('Expected ok');
+    const p1 = expectOkResult(
+      await run({ strategy: 'priority', order: ['tavily', 'exa'] }, 'run-shared'),
+    );
+    const p2 = expectOkResult(
+      await run({ strategy: 'priority', order: ['exa', 'tavily'] }, 'run-shared'),
+    );
     assert.deepEqual(
       p1.results.map((r) => [r.id, r.title]),
       [
@@ -489,11 +525,8 @@ test('reorders providers and switches strategies on one stable runtime layer wit
       ],
     );
 
-    const b1 = await run({ strategy: 'blend', order: ['tavily', 'exa'] }, 'run-b1');
-    const b2 = await run({ strategy: 'blend', order: ['exa', 'tavily'] }, 'run-b2');
-    assert.equal(b1.status, 'ok');
-    assert.equal(b2.status, 'ok');
-    if (b1.status !== 'ok' || b2.status !== 'ok') throw new Error('Expected ok');
+    const b1 = expectOkResult(await run({ strategy: 'blend', order: ['tavily', 'exa'] }, 'run-b1'));
+    const b2 = expectOkResult(await run({ strategy: 'blend', order: ['exa', 'tavily'] }, 'run-b2'));
     assert.equal(b1.results[0]?.title, 'Common From Tavily');
     assert.equal(b2.results[0]?.title, 'Common From Exa');
 
@@ -512,69 +545,58 @@ test('isolates concurrent accounts sharing one SearchRouting runtime without glo
     'acct-beta': new Set<PublicSearchProvider>(['exa']),
   };
   const calls: Array<{ readonly account: string; readonly provider: PublicSearchProvider }> = [];
+  const makeAccountProvider = (provider: PublicSearchProvider) =>
+    Effect.fn(`TestIsolation.${provider}`)(function* (input: ProviderSearchInput) {
+      calls.push({ account: input.account, provider });
+      if (!credentialsByAccount[input.account]?.has(provider)) {
+        return {
+          status: 'no_key',
+          reason: 'missing',
+          message: `no ${provider} key`,
+        } satisfies ProviderSearchOutcome;
+      }
+      return {
+        status: 'ok',
+        cached: false,
+        results: [
+          { url: `https://example.com/${input.account}/${provider}`, title: input.account },
+        ],
+      } satisfies ProviderSearchOutcome;
+    });
 
   const runtime = ManagedRuntime.make(
     routingLayer({
       providers: {
-        tavily: (input) =>
-          Effect.sync(() => {
-            calls.push({ account: input.account, provider: 'tavily' });
-            if (!credentialsByAccount[input.account]?.has('tavily')) {
-              return { status: 'no_key', reason: 'missing', message: 'no tavily key' };
-            }
-            return {
-              status: 'ok',
-              cached: false,
-              results: [{ url: `https://example.com/${input.account}/t`, title: input.account }],
-            };
-          }),
-        exa: (input) =>
-          Effect.sync(() => {
-            calls.push({ account: input.account, provider: 'exa' });
-            if (!credentialsByAccount[input.account]?.has('exa')) {
-              return { status: 'no_key', reason: 'missing', message: 'no exa key' };
-            }
-            return {
-              status: 'ok',
-              cached: false,
-              results: [{ url: `https://example.com/${input.account}/e`, title: input.account }],
-            };
-          }),
+        tavily: makeAccountProvider('tavily'),
+        exa: makeAccountProvider('exa'),
       },
     }),
   );
 
   try {
-    const [alpha, beta] = await runtime.runPromise(
+    const [alphaRaw, betaRaw] = await runtime.runPromise(
       Effect.all(
         [
-          Effect.gen(function* () {
-            const routing = yield* SearchRouting;
-            return yield* routing.search({
-              account: 'acct-alpha',
-              query: checkedQuery('topic'),
-              preference: { strategy: 'priority', order: ['tavily', 'exa'] },
-              scope: { rootRunId: 'run-alpha' },
-              listResults,
-            });
+          searchEffect({
+            account: 'acct-alpha',
+            query: checkedQuery('topic'),
+            preference: { strategy: 'priority', order: ['tavily', 'exa'] },
+            scope: { rootRunId: 'run-alpha' },
+            listResults,
           }),
-          Effect.gen(function* () {
-            const routing = yield* SearchRouting;
-            return yield* routing.search({
-              account: 'acct-beta',
-              query: checkedQuery('topic'),
-              preference: { strategy: 'priority', order: ['tavily', 'exa'] },
-              scope: { rootRunId: 'run-beta' },
-              listResults,
-            });
+          searchEffect({
+            account: 'acct-beta',
+            query: checkedQuery('topic'),
+            preference: { strategy: 'priority', order: ['tavily', 'exa'] },
+            scope: { rootRunId: 'run-beta' },
+            listResults,
           }),
         ],
         { concurrency: 'unbounded' },
       ),
     );
-    assert.equal(alpha.status, 'ok');
-    assert.equal(beta.status, 'ok');
-    if (alpha.status !== 'ok' || beta.status !== 'ok') throw new Error('Expected ok');
+    const alpha = expectOkResult(alphaRaw);
+    const beta = expectOkResult(betaRaw);
     assert.equal(alpha.provider, 'tavily');
     assert.equal(beta.provider, 'exa');
     assert.equal(alpha.results[0]?.id, 'S1');
@@ -596,86 +618,78 @@ test('policy denial and hard budget denial propagate immediately and never issue
   let tavilyDenial: SearchDeniedError | null = null;
   const strategies: ReadonlyArray<'priority' | 'blend'> = ['priority', 'blend'];
 
-  const runtime = ManagedRuntime.make(
-    routingLayer({
-      authorize: () => (preflightDenial ? Effect.fail(preflightDenial) : Effect.void),
-      providers: {
-        tavily: () =>
-          Effect.gen(function* () {
-            calls.push('tavily');
-            if (tavilyDenial) return yield* Effect.fail(tavilyDenial);
-            return {
-              status: 'ok',
-              cached: false,
-              results: [{ url: 'https://example.com/t', title: 'T' }],
-            };
-          }),
-        exa: () =>
-          Effect.sync(() => {
-            calls.push('exa');
-            return {
-              status: 'ok',
-              cached: false,
-              results: [{ url: 'https://example.com/e', title: 'E' }],
-            };
-          }),
-      },
+  const layer = routingLayer({
+    authorize: Effect.fn('TestDenial.authorize')(function* () {
+      if (preflightDenial) return yield* preflightDenial;
     }),
-  );
+    providers: {
+      tavily: Effect.fn('TestDenial.tavily')(function* () {
+        calls.push('tavily');
+        if (tavilyDenial) return yield* tavilyDenial;
+        return {
+          status: 'ok',
+          cached: false,
+          results: [{ url: 'https://example.com/t', title: 'T' }],
+        } satisfies ProviderSearchOutcome;
+      }),
+      exa: Effect.fn('TestDenial.exa')(function* () {
+        calls.push('exa');
+        return {
+          status: 'ok',
+          cached: false,
+          results: [{ url: 'https://example.com/e', title: 'E' }],
+        } satisfies ProviderSearchOutcome;
+      }),
+    },
+  });
 
-  try {
-    const allReasons: ReadonlyArray<'policy' | 'budget' | 'overall'> = [
-      'policy',
-      'budget',
-      'overall',
-    ];
-    for (const reason of allReasons) {
-      preflightDenial = new SearchDeniedError({ reason, message: `denied: ${reason}` });
-      for (const strategy of strategies) {
-        const exit = await runtime.runPromiseExit(
-          Effect.gen(function* () {
-            const routing = yield* SearchRouting;
-            return yield* routing.search({
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const allReasons: ReadonlyArray<'policy' | 'budget' | 'overall'> = [
+        'policy',
+        'budget',
+        'overall',
+      ];
+      for (const reason of allReasons) {
+        preflightDenial = new SearchDeniedError({ reason, message: `denied: ${reason}` });
+        for (const strategy of strategies) {
+          const exit = yield* Effect.exit(
+            searchEffect({
               account: 'acct-stop',
               query: checkedQuery('blocked'),
               preference: { strategy, order: ['tavily', 'exa'] },
               listResults,
-            });
-          }),
-        );
-        const err = expectFailure(exit);
-        assert.equal(err._tag, 'SearchDeniedError');
-        if (err._tag === 'SearchDeniedError') assert.equal(err.reason, reason);
+            }),
+          );
+          const err = expectFailure(exit);
+          assert.equal(err._tag, 'SearchDeniedError');
+          if (err._tag === 'SearchDeniedError') assert.equal(err.reason, reason);
+        }
       }
-    }
-    assert.equal(calls.length, 0);
+      assert.equal(calls.length, 0);
 
-    preflightDenial = null;
-    const providerReasons: ReadonlyArray<'policy' | 'budget'> = ['policy', 'budget'];
-    for (const reason of providerReasons) {
-      calls.length = 0;
-      tavilyDenial = new SearchDeniedError({
-        reason,
-        provider: 'tavily',
-        message: `tavily ${reason} denied`,
-      });
-      const exit = await runtime.runPromiseExit(
-        Effect.gen(function* () {
-          const routing = yield* SearchRouting;
-          return yield* routing.search({
+      preflightDenial = null;
+      const providerReasons: ReadonlyArray<'policy' | 'budget'> = ['policy', 'budget'];
+      for (const reason of providerReasons) {
+        calls.length = 0;
+        tavilyDenial = new SearchDeniedError({
+          reason,
+          provider: 'tavily',
+          message: `tavily ${reason} denied`,
+        });
+        const exit = yield* Effect.exit(
+          searchEffect({
             account: 'acct-stop',
             query: checkedQuery('priority stop'),
             preference: { strategy: 'priority', order: ['tavily', 'exa'] },
             listResults,
-          });
-        }),
-      );
-      assert.equal(expectFailure(exit)._tag, 'SearchDeniedError');
-      assert.deepEqual(calls, ['tavily']);
-    }
-  } finally {
-    await runtime.dispose();
-  }
+          }),
+        );
+        assert.equal(expectFailure(exit)._tag, 'SearchDeniedError');
+        assert.deepEqual(calls, ['tavily']);
+      }
+    }).pipe(Effect.provide(layer)),
+  );
 
   await Effect.runPromise(
     Effect.gen(function* () {
@@ -683,29 +697,25 @@ test('policy denial and hard budget denial propagate immediately and never issue
       const releaseTavily = yield* Deferred.make<void>();
       const exaInterrupted = yield* Ref.make(false);
 
-      const layer = routingLayer({
+      const blendLayer = routingLayer({
         providers: {
-          tavily: () =>
-            Effect.gen(function* () {
-              yield* Deferred.await(releaseTavily);
-              return yield* new SearchDeniedError({
-                reason: 'budget',
-                provider: 'tavily',
-                message: 'Budget cap reached.',
-              });
-            }),
-          exa: () =>
-            Deferred.succeed(exaStarted, undefined).pipe(
-              Effect.andThen(Effect.never),
-              Effect.onInterrupt(() => Ref.set(exaInterrupted, true)),
-            ),
+          tavily: Effect.fn('TestDenialBlend.tavily')(function* () {
+            yield* Deferred.await(releaseTavily);
+            return yield* new SearchDeniedError({
+              reason: 'budget',
+              provider: 'tavily',
+              message: 'Budget cap reached.',
+            });
+          }),
+          exa: Effect.fn('TestDenialBlend.exa')(() =>
+            hangUntilInterrupted(exaStarted, exaInterrupted),
+          ),
         },
       });
 
       yield* Effect.gen(function* () {
-        const routing = yield* SearchRouting;
         const fiber = yield* Effect.forkChild(
-          routing.search({
+          searchEffect({
             account: 'acct-blend-stop',
             query: checkedQuery('blend hard stop'),
             preference: { strategy: 'blend', order: ['tavily', 'exa'] },
@@ -717,156 +727,129 @@ test('policy denial and hard budget denial propagate immediately and never issue
         const exit = yield* Fiber.await(fiber);
         assert.equal(expectFailure(exit)._tag, 'SearchDeniedError');
         assert.equal(yield* Ref.get(exaInterrupted), true);
-      }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(blendLayer));
     }),
   );
 });
 
-test('cancellation via pre-aborted scope signal or native Effect signal interrupts in-flight work in priority and blend', async () => {
+test('scope.signal cancellation interrupts authorize, priority, and blend mid-flight without runPromise signal and cleans up listeners', async () => {
   const webSearch = createWebSearch();
   const listResults = webSearch.listResults.bind(webSearch);
-  const calls: PublicSearchProvider[] = [];
   const preAborted = new AbortController();
   preAborted.abort();
-
-  const preRuntime = ManagedRuntime.make(
-    routingLayer({
-      providers: {
-        tavily: () =>
-          Effect.sync(() => {
-            calls.push('tavily');
-            return { status: 'ok', results: [], cached: false };
-          }),
-        exa: () =>
-          Effect.sync(() => {
-            calls.push('exa');
-            return { status: 'ok', results: [], cached: false };
-          }),
-      },
-    }),
-  );
-  try {
-    const preExit = await preRuntime.runPromiseExit(
-      Effect.gen(function* () {
-        const routing = yield* SearchRouting;
-        return yield* routing.search({
-          account: 'acct-cancel',
-          query: checkedQuery('already aborted'),
-          preference: { strategy: 'blend', order: ['tavily', 'exa'] },
-          scope: { signal: preAborted.signal },
-          listResults,
-        });
-      }),
-    );
-    assert.equal(Exit.isFailure(preExit), true);
-    if (Exit.isFailure(preExit)) assert.equal(Cause.hasInterrupts(preExit.cause), true);
-    assert.equal(calls.length, 0);
-  } finally {
-    await preRuntime.dispose();
-  }
-
+  const authController = new AbortController();
   const priorityController = new AbortController();
-  const tavilyStarted = await Effect.runPromise(Deferred.make<void>());
-  let tavilyInterrupted = false;
-  let exaStartedAfterCancel = false;
-  const priorityRuntime = ManagedRuntime.make(
-    routingLayer({
-      providers: {
-        tavily: () =>
-          Deferred.succeed(tavilyStarted, undefined).pipe(
-            Effect.andThen(Effect.never),
-            Effect.onInterrupt(() =>
-              Effect.sync(() => {
-                tavilyInterrupted = true;
-              }),
-            ),
-          ),
-        exa: () =>
-          Effect.sync(() => {
-            exaStartedAfterCancel = true;
-            return { status: 'ok', results: [], cached: false };
-          }),
-      },
-    }),
-  );
-  try {
-    const pending = priorityRuntime.runPromiseExit(
-      Effect.gen(function* () {
-        const routing = yield* SearchRouting;
-        return yield* routing.search({
-          account: 'acct-cancel',
-          query: checkedQuery('mid-flight priority abort'),
-          preference: { strategy: 'priority', order: ['tavily', 'exa'] },
-          scope: { signal: priorityController.signal },
-          listResults,
-        });
-      }),
-      { signal: priorityController.signal },
-    );
-    await Effect.runPromise(Deferred.await(tavilyStarted));
-    priorityController.abort();
-    const exit = await pending;
-    assert.equal(Exit.isFailure(exit), true);
-    if (Exit.isFailure(exit)) assert.equal(Cause.hasInterrupts(exit.cause), true);
-    assert.equal(tavilyInterrupted, true);
-    assert.equal(exaStartedAfterCancel, false);
-  } finally {
-    await priorityRuntime.dispose();
-  }
-
   const blendController = new AbortController();
-  const blendTavilyStarted = await Effect.runPromise(Deferred.make<void>());
-  const blendExaStarted = await Effect.runPromise(Deferred.make<void>());
-  let blendTavilyInterrupted = false;
-  let blendExaInterrupted = false;
-  const blendRuntime = ManagedRuntime.make(
-    routingLayer({
-      providers: {
-        tavily: () =>
-          Deferred.succeed(blendTavilyStarted, undefined).pipe(
-            Effect.andThen(Effect.never),
-            Effect.onInterrupt(() =>
-              Effect.sync(() => {
-                blendTavilyInterrupted = true;
-              }),
-            ),
+  const cleanupController = new AbortController();
+
+  const recordHit = (flag: Ref.Ref<boolean>) =>
+    Effect.fn('TestCancel.hit')(() =>
+      Ref.set(flag, true).pipe(
+        Effect.as({ status: 'ok', results: [], cached: false } satisfies ProviderSearchOutcome),
+      ),
+    );
+  const scopedSearch = (
+    signal: AbortSignal,
+    strategy: 'priority' | 'blend',
+    config: SearchProvidersConfig,
+  ) =>
+    searchEffect({
+      account: 'acct-cancel',
+      query: checkedQuery('scope cancel'),
+      preference: { strategy, order: ['tavily', 'exa'] },
+      scope: { signal },
+      listResults,
+    }).pipe(Effect.provide(routingLayer(config)));
+
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const preCalled = yield* Ref.make(false);
+      const preExit = yield* Effect.exit(
+        scopedSearch(preAborted.signal, 'blend', {
+          providers: { tavily: recordHit(preCalled), exa: recordHit(preCalled) },
+        }),
+      );
+      expectInterrupted(preExit);
+      assert.equal(yield* Ref.get(preCalled), false);
+
+      const authStarted = yield* Deferred.make<void>();
+      const authInterrupted = yield* Ref.make(false);
+      const providerAfterAuthAbort = yield* Ref.make(false);
+      const authFiber = yield* Effect.forkChild(
+        scopedSearch(authController.signal, 'priority', {
+          authorize: Effect.fn('TestCancel.authorize')(() =>
+            hangUntilInterrupted(authStarted, authInterrupted),
           ),
-        exa: () =>
-          Deferred.succeed(blendExaStarted, undefined).pipe(
-            Effect.andThen(Effect.never),
-            Effect.onInterrupt(() =>
-              Effect.sync(() => {
-                blendExaInterrupted = true;
-              }),
+          providers: {
+            tavily: recordHit(providerAfterAuthAbort),
+            exa: recordHit(providerAfterAuthAbort),
+          },
+        }),
+      );
+      yield* Deferred.await(authStarted);
+      authController.abort();
+      expectInterrupted(yield* Fiber.await(authFiber));
+      assert.equal(yield* Ref.get(authInterrupted), true);
+      assert.equal(yield* Ref.get(providerAfterAuthAbort), false);
+
+      const tavilyStarted = yield* Deferred.make<void>();
+      const tavilyInterrupted = yield* Ref.make(false);
+      const exaAfterCancel = yield* Ref.make(false);
+      const priorityFiber = yield* Effect.forkChild(
+        scopedSearch(priorityController.signal, 'priority', {
+          providers: {
+            tavily: Effect.fn('TestCancel.priorityTavily')(() =>
+              hangUntilInterrupted(tavilyStarted, tavilyInterrupted),
             ),
+            exa: recordHit(exaAfterCancel),
+          },
+        }),
+      );
+      yield* Deferred.await(tavilyStarted);
+      priorityController.abort();
+      expectInterrupted(yield* Fiber.await(priorityFiber));
+      assert.equal(yield* Ref.get(tavilyInterrupted), true);
+      assert.equal(yield* Ref.get(exaAfterCancel), false);
+
+      const blendTavilyStarted = yield* Deferred.make<void>();
+      const blendExaStarted = yield* Deferred.make<void>();
+      const blendTavilyInterrupted = yield* Ref.make(false);
+      const blendExaInterrupted = yield* Ref.make(false);
+      const blendFiber = yield* Effect.forkChild(
+        scopedSearch(blendController.signal, 'blend', {
+          providers: {
+            tavily: Effect.fn('TestCancel.blendTavily')(() =>
+              hangUntilInterrupted(blendTavilyStarted, blendTavilyInterrupted),
+            ),
+            exa: Effect.fn('TestCancel.blendExa')(() =>
+              hangUntilInterrupted(blendExaStarted, blendExaInterrupted),
+            ),
+          },
+        }),
+      );
+      yield* Deferred.await(blendTavilyStarted);
+      yield* Deferred.await(blendExaStarted);
+      blendController.abort();
+      expectInterrupted(yield* Fiber.await(blendFiber));
+      assert.equal(yield* Ref.get(blendTavilyInterrupted), true);
+      assert.equal(yield* Ref.get(blendExaInterrupted), true);
+
+      const okResult = yield* scopedSearch(cleanupController.signal, 'priority', {
+        providers: {
+          tavily: Effect.fn('TestCancel.cleanupTavily')(() =>
+            Effect.succeed({
+              status: 'ok',
+              cached: true,
+              results: [{ url: 'https://example.com/ok', title: 'OK' }],
+            } satisfies ProviderSearchOutcome),
           ),
-      },
+          exa: Effect.fn('TestCancel.cleanupExa')(() =>
+            Effect.succeed({ status: 'ok', cached: true, results: [] }),
+          ),
+        },
+      });
+      assert.equal(okResult.status, 'ok');
+      assert.equal(getEventListeners(cleanupController.signal, 'abort').length, 0);
     }),
   );
-  try {
-    const pending = blendRuntime.runPromiseExit(
-      Effect.gen(function* () {
-        const routing = yield* SearchRouting;
-        return yield* routing.search({
-          account: 'acct-cancel',
-          query: checkedQuery('mid-flight blend abort'),
-          preference: { strategy: 'blend', order: ['tavily', 'exa'] },
-          scope: { signal: blendController.signal },
-          listResults,
-        });
-      }),
-      { signal: blendController.signal },
-    );
-    await Effect.runPromise(
-      Effect.all([Deferred.await(blendTavilyStarted), Deferred.await(blendExaStarted)]),
-    );
-    blendController.abort();
-    const exit = await pending;
-    assert.equal(Exit.isFailure(exit), true);
-    if (Exit.isFailure(exit)) assert.equal(Cause.hasInterrupts(exit.cause), true);
-    assert.equal(blendTavilyInterrupted, true);
-    assert.equal(blendExaInterrupted, true);
-  } finally {
-    await blendRuntime.dispose();
-  }
 });
