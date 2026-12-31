@@ -139,8 +139,11 @@ export function webSearchTool<Tool>({
               clock() > child.authority.expiresAt
             )
               return false;
-            const ceiling = child.authority.tools?.web_search;
-            if (child.authority.tools && (!ceiling || (child.task && ceiling === 'ask')))
+            if (
+              child.authority.tools &&
+              (!Object.hasOwn(child.authority.tools, 'web_search') ||
+                child.authority.tools.web_search === 'ask')
+            )
               return false;
           }
           const principals = child?.authority

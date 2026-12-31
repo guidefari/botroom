@@ -15,7 +15,7 @@ import { Type } from 'typebox';
 import type { Static, TSchema } from 'typebox';
 import { Privacy } from '../../server/access/index.ts';
 import { Execution } from '../../server/execution/execution.ts';
-import { Policy, searchProviderRoute } from '../../server/policy/index.ts';
+import { Policy, searchProviderRoute, toolCrossing } from '../../server/policy/index.ts';
 import type { SearchProviderDecisionRequest } from '../../server/policy/index.ts';
 import { createRuntime } from '../../server/runtime/compose.ts';
 import { Store } from '../../server/store/store.ts';
@@ -26,6 +26,7 @@ import {
   searchRoutingLayer,
 } from '../../server/tools/search-routing.ts';
 import { webSearchTool } from '../../server/tools/web-search-tool.ts';
+import type { ToolChildAuthority } from '../../server/tools/web-search-tool.ts';
 import { WebSearch } from '../../server/tools/web-search.ts';
 import { checkArgs } from '../../server/tools/web-search-query.ts';
 import type {
@@ -94,16 +95,25 @@ function createHarness(t: TestContext) {
       principals: [bot.id],
       ...extra,
     });
-  const grantHost = (host: string) =>
-    policy.grantCapability({
-      account: 'owner',
-      botId: bot.id,
-      sink: 'net.read',
-      dataClass: 'private',
-      scope: { hosts: [host], methods: ['GET'], allowQuery: true },
-      expiresAt: Date.now() + 86_400_000,
-      createdBy: 'owner',
-    });
+  const insertPostGrant = (host: string, pathPrefix = '/search', account = 'owner') => {
+    const id = randomUUID();
+    const now = Date.now();
+    store.db
+      .prepare('INSERT INTO capabilities VALUES (?,?,?,?,?,?,?,?,?,?,NULL)')
+      .run(
+        id,
+        account,
+        bot.id,
+        'net.read',
+        JSON.stringify({ hosts: [host], methods: ['POST'], pathPrefix, allowQuery: true }),
+        'private',
+        now,
+        now + 86_400_000,
+        null,
+        account,
+      );
+    return { id };
+  };
   const usageRows = () =>
     store.db
       .prepare('SELECT capabilityId, host, method, decision FROM capability_usage ORDER BY id')
@@ -111,7 +121,17 @@ function createHarness(t: TestContext) {
       .map((row) => ({ ...row }));
   const saveRule = (rule: Record<string, unknown>) =>
     policy.save({ rule, expectedRevision: policy.revision });
-  return { store, policy, privacy, bot, parentBot, decide, grantHost, usageRows, saveRule };
+  return {
+    store,
+    policy,
+    privacy,
+    bot,
+    parentBot,
+    decide,
+    insertPostGrant,
+    usageRows,
+    saveRule,
+  };
 }
 
 test('decideSearchProvider enforces provider resource, hostname, lineage, and fails closed on unknown routes', (t) => {
@@ -121,6 +141,9 @@ test('decideSearchProvider enforces provider resource, hostname, lineage, and fa
     provider: 'tavily',
     hostname: 'api.tavily.com',
   });
+  const defaultCrossing = toolCrossing('web_search', { query: 'status' });
+  assert.equal(defaultCrossing?.hosts?.includes('api.tavily.com'), true);
+  assert.equal(defaultCrossing?.hosts?.includes('api.exa.ai'), false);
   for (const invalid of ['treg', 'home_firecrawl', '', 'exa ', null, undefined]) {
     assert.equal(searchProviderRoute(invalid), null);
     assert.equal(h.decide(invalid).decision, 'deny');
@@ -148,6 +171,23 @@ test('decideSearchProvider enforces provider resource, hostname, lineage, and fa
     h.decide('exa', { botId: otherBot.id, principals: [h.bot.id, otherBot.id] }).decision,
     'deny',
   );
+
+  const denyTavily = h.saveRule({
+    scope: 'bot',
+    botId: otherBot.id,
+    action: 'web_read',
+    decision: 'deny',
+    resource: 'api.tavily.com',
+  });
+  assert.equal(
+    h.decide('tavily', { botId: otherBot.id, principals: [otherBot.id] }).decision,
+    'deny',
+  );
+  assert.equal(
+    h.decide('exa', { botId: otherBot.id, principals: [otherBot.id] }).decision,
+    'allow',
+  );
+  h.policy.revoke({ id: denyTavily.savedRuleId, expectedRevision: h.policy.revision });
 
   h.saveRule({
     scope: 'global',
@@ -177,7 +217,7 @@ test('plain searches allow non-secret public/private runs while secret runs, una
     }
   }
 
-  const exaGrant = h.grantHost('api.exa.ai');
+  const exaGrant = h.insertPostGrant('api.exa.ai');
   assert.equal(
     h.decide('exa', {
       rootRunId: 'root-secret',
@@ -209,6 +249,8 @@ test('plain searches allow non-secret public/private runs while secret runs, una
   assert.equal(secretCall?.decision, 'ask');
   const card = secretCall && 'card' in secretCall ? secretCall.card : undefined;
   assert.ok(card);
+  assert.equal(card.payload.review?.destination, 'api.tavily.com');
+  assert.equal(card.payload.crossing?.hosts?.includes('api.exa.ai'), false);
   h.policy.decideCard({ id: card.id, fingerprint: card.fingerprint, decision: 'allow' }, 'owner');
   const spentCall = h.policy.decideToolCall({
     name: 'web_search',
@@ -235,6 +277,8 @@ test('plain searches allow non-secret public/private runs while secret runs, una
     h.decide('tavily', { ...secretCardContext, account: 'account:member' }).decision,
     'ask',
   );
+  h.store.db.prepare('UPDATE policy_cards SET deadline=? WHERE id=?').run(Date.now() - 1, card.id);
+  assert.equal(h.decide('tavily', secretCardContext).decision, 'ask');
 
   h.policy.delegatedAuthority = () => {
     throw new Error('The teammate task ended before this crossing.');
@@ -249,11 +293,31 @@ test('plain searches allow non-secret public/private runs while secret runs, una
   );
 });
 
-test('decideSearchProvider scopes capability grants by host, task grants, account separation, checkOnly, and recording errors', (t) => {
+test('decideSearchProvider uses real POST /search method, blocks GET-to-POST elevation, and scopes narrow host grants', (t) => {
   const h = createHarness(t);
-  const exaGrant = h.grantHost('api.exa.ai');
-  const tavilyGrant = h.grantHost('api.tavily.com');
+  const getOnlyExa = h.policy.grantCapability({
+    account: 'owner',
+    botId: h.bot.id,
+    sink: 'net.read',
+    dataClass: 'private',
+    scope: { hosts: ['api.exa.ai'], methods: ['GET'], allowQuery: true },
+    expiresAt: Date.now() + 86_400_000,
+    createdBy: 'owner',
+  });
+  const wrongPathExa = h.insertPostGrant('api.exa.ai', '/usage');
+  const exaGrant = h.insertPostGrant('api.exa.ai', '/search');
+  const tavilyGrant = h.insertPostGrant('api.tavily.com', '/search');
   const mailTrust = { rootRunId: 'root-1', trust: { labels: MAIL, untrusted: true } };
+
+  const getOnlyAttempt = h.decide('exa', { ...mailTrust, grants: [getOnlyExa.id] });
+  assert.equal(getOnlyAttempt.decision, 'allow');
+  assert.equal(getOnlyAttempt.capabilityId, null);
+  assert.equal(h.usageRows().length, 0);
+
+  const wrongPathAttempt = h.decide('exa', { ...mailTrust, grants: [wrongPathExa.id] });
+  assert.equal(wrongPathAttempt.decision, 'allow');
+  assert.equal(wrongPathAttempt.capabilityId, null);
+  assert.equal(h.usageRows().length, 0);
 
   const probeOnly = h.decide('exa', { ...mailTrust, grants: [exaGrant.id], checkOnly: true });
   assert.equal(probeOnly.decision, 'allow');
@@ -274,7 +338,7 @@ test('decideSearchProvider scopes capability grants by host, task grants, accoun
   assert.equal(matched.decision, 'allow');
   assert.equal(matched.capabilityId, exaGrant.id);
   assert.deepEqual(h.usageRows(), [
-    { capabilityId: exaGrant.id, host: 'api.exa.ai', method: 'GET', decision: 'allowed' },
+    { capabilityId: exaGrant.id, host: 'api.exa.ai', method: 'POST', decision: 'allowed' },
   ]);
 
   h.store.db.exec(`
@@ -296,17 +360,7 @@ test('webSearchTool exposes synchronous SearchScope.authorizeProvider for router
     reason: 'missing',
     message: 'Missing Exa key.',
   };
-  let activeChild: {
-    kind?: string;
-    task?: boolean;
-    authority?: {
-      principals: string[];
-      requester?: string;
-      grants: string[];
-      tools?: Record<string, string>;
-      expiresAt?: number;
-    } | null;
-  } | null = null;
+  let activeChild: ToolChildAuthority = null;
   let activeTrust: { labels?: typeof MAIL | typeof SECRET; untrusted?: boolean } = {
     labels: MAIL,
     untrusted: true,
@@ -403,7 +457,7 @@ test('webSearchTool exposes synchronous SearchScope.authorizeProvider for router
     return String(out);
   };
 
-  const exaGrant = h.grantHost('api.exa.ai');
+  const exaGrant = h.insertPostGrant('api.exa.ai');
 
   const exaNoKey = JSON.parse(await invoke({ query: 'effect v4' }));
   assert.equal(exaNoKey.resumable, true);
@@ -448,7 +502,7 @@ test('webSearchTool exposes synchronous SearchScope.authorizeProvider for router
   });
   const deniedBefore = watched.length;
   nextOutcome = { status: 'no_key', provider: 'exa', reason: 'missing', message: 'Missing Exa.' };
-  await invoke({ query: 'effect v4' });
+  await invoke({ query: 'effect v4', ...Object({ provider: 'tavily' }) });
   assert.equal(watched.length, deniedBefore);
   assert.equal(lastScope?.authorizeProvider?.('exa'), false);
   assert.equal(lastScope?.authorizeProvider?.('tavily'), true);
@@ -514,33 +568,46 @@ test('webSearchTool exposes synchronous SearchScope.authorizeProvider for router
   }
   assert.deepEqual(dispatched, []);
 
-  activeChild = { kind: 'helper', authority: null };
-  assert.equal(lastScope?.authorizeProvider?.('tavily'), false);
-  activeChild = {
-    kind: 'teammate',
-    task: true,
-    authority: {
-      principals: [h.bot.id],
-      requester: 'owner',
-      grants: [],
-      tools: { web_search: 'ask' },
-      expiresAt: 2_000,
-    },
-  };
-  assert.equal(lastScope?.authorizeProvider?.('tavily'), false);
-  activeChild = {
-    kind: 'teammate',
-    task: true,
-    authority: {
-      principals: [h.bot.id],
-      requester: 'owner',
-      grants: [],
-      tools: { web_search: 'allow' },
-      expiresAt: 500,
-    },
-  };
   now = 1_000;
-  assert.equal(lastScope?.authorizeProvider?.('tavily'), false);
+  const deniedChildren: ToolChildAuthority[] = [
+    { kind: 'helper', authority: null },
+    {
+      kind: 'helper',
+      authority: {
+        principals: [h.bot.id],
+        requester: 'owner',
+        grants: [],
+        tools: { web_search: 'ask' },
+        expiresAt: 2_000,
+      },
+    },
+    {
+      kind: 'teammate',
+      task: true,
+      authority: {
+        principals: [h.bot.id],
+        requester: 'owner',
+        grants: [],
+        tools: { web_read: 'allow' },
+        expiresAt: 2_000,
+      },
+    },
+    {
+      kind: 'teammate',
+      task: true,
+      authority: {
+        principals: [h.bot.id],
+        requester: 'owner',
+        grants: [],
+        tools: { web_search: 'allow' },
+        expiresAt: 500,
+      },
+    },
+  ];
+  for (const deniedChild of deniedChildren) {
+    activeChild = deniedChild;
+    assert.equal(lastScope?.authorizeProvider?.('tavily'), false);
+  }
   activeChild = null;
   activeTrust = { labels: SECRET, untrusted: true };
   assert.equal(lastScope?.authorizeProvider?.('tavily'), false);

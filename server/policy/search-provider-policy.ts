@@ -65,6 +65,7 @@ function appliedCardCovers(
   if (
     !card ||
     card.status !== 'applied' ||
+    card.deadline <= policy.now() ||
     card.revision !== policy.revision ||
     card.chatId !== request.chatId
   )
@@ -113,7 +114,8 @@ export function decideSearchProvider(
   const crossing: Crossing = {
     sink: 'net.read',
     hosts: [route.hostname],
-    methods: ['GET'],
+    methods: ['POST'],
+    path: '/search',
     hasQuery: true,
     ...(rootRunId ? { workItem: rootRunId } : {}),
   };
