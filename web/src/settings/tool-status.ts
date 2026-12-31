@@ -3,16 +3,29 @@ import type { WebSearchSettings } from '@/web-search';
 import type { AppleHealthSettings } from '@/settings/apple-health';
 import type { HomeAssistantSettings } from '@/settings/home-assistant';
 import type { WhatsAppSettings } from '@/settings/whatsapp';
+import { safeLast4 } from './web-search/search-routing-model';
 import type { SettingsState } from '@/data';
 
 export type ToolStatus = { value?: string; help?: string };
 
 export function searchStatus(data: WebSearchSettings): ToolStatus {
   if (data.treg?.enabled && data.treg.readable) return { value: 'Treg on' };
-  if (!data.connected) return { help: 'Add a key so bots can search the web.' };
-  if (data.readable === false)
-    return { value: 'Can’t read the key', help: 'Remove it and add it again.' };
-  return { value: `Key ending ${data.last4 ?? '····'}` };
+  if (data.connected) {
+    if (data.readable === false)
+      return { value: 'Can’t read the key', help: 'Remove it and add it again.' };
+    return { value: `Key ending ${safeLast4(data.last4) ?? '····'}` };
+  }
+  if (data.exa?.connected) {
+    if (data.exa.readable === false)
+      return { value: 'Can’t read Exa key', help: 'Remove it and add it again.' };
+    return {
+      value: `Exa key ending ${safeLast4(data.exa.last4) ?? '····'}`,
+      help:
+        data.exa.verification === 'first_use' ? 'Saved locally, checked on first use.' : undefined,
+    };
+  }
+  if (data.exa?.hostConfigured) return { value: 'Host Exa (Automatic)' };
+  return { help: 'Add a key so bots can search the web.' };
 }
 
 export function homeAssistantStatus(data: HomeAssistantSettings): ToolStatus {
