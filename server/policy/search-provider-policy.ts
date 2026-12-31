@@ -29,7 +29,11 @@ export type SearchProviderDecisionRequest = {
   readonly rootRunId?: string | null;
   readonly grants?: readonly string[] | null;
   readonly cardId?: string | null;
-  readonly checkOnly?: boolean;
+  readonly recordUsage?: boolean;
+  readonly recordedCrossing?: {
+    readonly capabilityId?: string | null;
+    readonly hosts?: readonly string[];
+  } | null;
 };
 
 export type SearchProviderDecision = {
@@ -139,7 +143,10 @@ export function decideSearchProvider(
     isPublicLookupTool('web_search'),
   );
   if (result.decision === 'allow') {
-    if (result.capabilityId && request.checkOnly !== true) {
+    const alreadyRecorded =
+      request.recordedCrossing?.capabilityId === result.capabilityId &&
+      request.recordedCrossing?.hosts?.includes(route.hostname) === true;
+    if (result.capabilityId && request.recordUsage === true && !alreadyRecorded) {
       const refused = policy.recordCrossing(subject, { ...crossing, host: route.hostname }, result);
       if (refused) {
         return { decision: 'deny', reason: refused, ruleId: null, capabilityId: null };

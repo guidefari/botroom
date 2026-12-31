@@ -145,7 +145,6 @@ export function wireDoctor(before: BackgroundInput, late: Late, extra: Extra) {
               untrusted: store.readUntrusted(row.rootRunId),
               unattended: execution.trustOfRoot?.(row.rootRunId)?.unattended === true,
             },
-            checkOnly: true,
           }).decision === 'allow'
         );
       }

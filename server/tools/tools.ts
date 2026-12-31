@@ -27,6 +27,7 @@ type ToolCapture = {
   taskId: string;
   crossing?: {
     cardId?: string;
+    capabilityId?: string | null;
     hosts?: string[];
     publicResearchAuthorization?: AutomaticHandoff;
   } | null;

@@ -128,4 +128,5 @@ export type SearchScope = {
   chatId?: string | null;
   signal?: AbortSignal;
   authorizeProvider?: (provider: 'exa' | 'tavily') => boolean;
+  recordProviderUse?: (provider: 'exa' | 'tavily') => boolean;
 };

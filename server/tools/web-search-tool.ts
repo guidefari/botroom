@@ -12,6 +12,7 @@ type SearchToolCapture = {
   taskId: string;
   crossing?: {
     cardId?: string;
+    capabilityId?: string | null;
     hosts?: string[];
   } | null;
 };
@@ -39,7 +40,11 @@ export type SearchProviderDecisionInput = {
   rootRunId: string;
   grants?: string[];
   cardId?: string;
-  checkOnly?: boolean;
+  recordUsage?: boolean;
+  recordedCrossing?: {
+    capabilityId?: string | null;
+    hosts?: readonly string[];
+  } | null;
 };
 
 type DefineTool<Tool> = <Schema extends TSchema>(
@@ -128,7 +133,8 @@ export function webSearchTool<Tool>({
     ),
     async (args, _api, context, chat, bot, capture) => {
       const account = accountOf(chat);
-      const checkProvider = (provider: 'exa' | 'tavily', checkOnly: boolean): boolean => {
+      const consumedProviders = new Set<'exa' | 'tavily'>();
+      const checkProvider = (provider: 'exa' | 'tavily', recordUsage: boolean): boolean => {
         if (args.source !== undefined) return false;
         try {
           const child = childAuthority(chat, capture.run.rootRunId);
@@ -164,7 +170,9 @@ export function webSearchTool<Tool>({
               rootRunId: capture.run.rootRunId,
               ...(grants ? { grants } : {}),
               ...(capture.crossing?.cardId ? { cardId: capture.crossing.cardId } : {}),
-              ...(checkOnly ? { checkOnly: true } : {}),
+              ...(recordUsage
+                ? { recordUsage: true, recordedCrossing: capture.crossing ?? null }
+                : {}),
             }).decision === 'allow'
           );
         } catch {
@@ -178,6 +186,11 @@ export function webSearchTool<Tool>({
         chatId: chat.id,
         signal: context.abortSignal,
         authorizeProvider: (provider) => checkProvider(provider, false),
+        recordProviderUse: (provider) => {
+          const allowed = checkProvider(provider, !consumedProviders.has(provider));
+          if (allowed) consumedProviders.add(provider);
+          return allowed;
+        },
       });
       const missingProvider =
         args.source === undefined &&
@@ -186,7 +199,7 @@ export function webSearchTool<Tool>({
         (found.provider === DEFAULT_SEARCH_PROVIDER || found.provider === EXA_SEARCH)
           ? found.provider
           : null;
-      if (missingProvider && checkProvider(missingProvider, true)) {
+      if (missingProvider && checkProvider(missingProvider, false)) {
         const continuation = watchSearchSetup(chat.id, capture.run, missingProvider);
         if (continuation)
           return formatSearch({

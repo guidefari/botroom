@@ -319,22 +319,41 @@ test('decideSearchProvider uses real POST /search method, blocks GET-to-POST ele
   assert.equal(wrongPathAttempt.capabilityId, null);
   assert.equal(h.usageRows().length, 0);
 
-  const probeOnly = h.decide('exa', { ...mailTrust, grants: [exaGrant.id], checkOnly: true });
+  const probeOnly = h.decide('exa', { ...mailTrust, grants: [exaGrant.id] });
   assert.equal(probeOnly.decision, 'allow');
   assert.equal(probeOnly.capabilityId, exaGrant.id);
   assert.equal(h.usageRows().length, 0);
 
-  const narrowTask = h.decide('exa', { ...mailTrust, grants: [tavilyGrant.id] });
+  const narrowTask = h.decide('exa', { ...mailTrust, grants: [tavilyGrant.id], recordUsage: true });
   assert.equal(narrowTask.decision, 'allow');
   assert.equal(narrowTask.capabilityId, null);
   assert.equal(h.usageRows().length, 0);
 
-  const otherAccount = h.decide('exa', { ...mailTrust, account: 'account:member' });
+  const otherAccount = h.decide('exa', {
+    ...mailTrust,
+    account: 'account:member',
+    recordUsage: true,
+  });
   assert.equal(otherAccount.decision, 'allow');
   assert.equal(otherAccount.capabilityId, null);
   assert.equal(h.usageRows().length, 0);
 
-  const matched = h.decide('exa', { ...mailTrust, grants: [exaGrant.id] });
+  const outerRecordedTavily = h.decide('tavily', {
+    ...mailTrust,
+    grants: [tavilyGrant.id],
+    recordUsage: true,
+    recordedCrossing: { capabilityId: tavilyGrant.id, hosts: ['api.tavily.com'] },
+  });
+  assert.equal(outerRecordedTavily.decision, 'allow');
+  assert.equal(outerRecordedTavily.capabilityId, tavilyGrant.id);
+  assert.equal(h.usageRows().length, 0);
+
+  const matched = h.decide('exa', {
+    ...mailTrust,
+    grants: [exaGrant.id],
+    recordUsage: true,
+    recordedCrossing: { capabilityId: tavilyGrant.id, hosts: ['api.tavily.com'] },
+  });
   assert.equal(matched.decision, 'allow');
   assert.equal(matched.capabilityId, exaGrant.id);
   assert.deepEqual(h.usageRows(), [
@@ -348,7 +367,11 @@ test('decideSearchProvider uses real POST /search method, blocks GET-to-POST ele
       SELECT RAISE(ABORT, 'usage table locked');
     END;
   `);
-  assert.equal(h.decide('exa', { ...mailTrust, grants: [exaGrant.id] }).decision, 'deny');
+  assert.equal(
+    h.decide('exa', { ...mailTrust, grants: [exaGrant.id], recordUsage: true }).decision,
+    'deny',
+  );
+  assert.equal(h.decide('exa', { ...mailTrust, grants: [exaGrant.id] }).decision, 'allow');
 });
 
 test('webSearchTool exposes synchronous SearchScope.authorizeProvider for router preflight and watches actual missing provider', async (t) => {
@@ -365,6 +388,11 @@ test('webSearchTool exposes synchronous SearchScope.authorizeProvider for router
     labels: MAIL,
     untrusted: true,
   };
+  let activeCrossing: {
+    cardId?: string;
+    capabilityId?: string | null;
+    hosts?: string[];
+  } | null = null;
   const watched: Array<{ chatId: string; provider: string }> = [];
   let now = 1_000;
 
@@ -393,7 +421,7 @@ test('webSearchTool exposes synchronous SearchScope.authorizeProvider for router
         capture: {
           run: { id: string; rootRunId: string; chatId: string; deadline: number };
           taskId: string;
-          crossing?: { cardId?: string } | null;
+          crossing?: { cardId?: string; capabilityId?: string | null; hosts?: string[] } | null;
         },
       ) => unknown,
     ) => {
@@ -408,7 +436,7 @@ test('webSearchTool exposes synchronous SearchScope.authorizeProvider for router
           {
             run: { id: 'run-1', rootRunId: 'root-1', chatId: 'chat-1', deadline: 60_000 },
             taskId: 'task-1',
-            crossing: null,
+            crossing: activeCrossing,
           },
         ),
       );
@@ -458,15 +486,95 @@ test('webSearchTool exposes synchronous SearchScope.authorizeProvider for router
   };
 
   const exaGrant = h.insertPostGrant('api.exa.ai');
+  const tavilyGrant = h.insertPostGrant('api.tavily.com');
 
   const exaNoKey = JSON.parse(await invoke({ query: 'effect v4' }));
   assert.equal(exaNoKey.resumable, true);
   assert.deepEqual(watched, [{ chatId: 'chat-1', provider: 'exa' }]);
   assert.equal(h.usageRows().length, 0);
   assert.equal(typeof lastScope?.authorizeProvider, 'function');
+  assert.equal(typeof lastScope?.recordProviderUse, 'function');
+  assert.equal(lastScope?.authorizeProvider?.('tavily'), true);
   assert.equal(lastScope?.authorizeProvider?.('exa'), true);
+  assert.equal(h.usageRows().length, 0);
+  assert.equal(lastScope?.recordProviderUse?.('exa'), true);
+  assert.equal(lastScope?.recordProviderUse?.('exa'), true);
+  assert.deepEqual(h.usageRows(), [
+    { capabilityId: exaGrant.id, host: 'api.exa.ai', method: 'POST', decision: 'allowed' },
+  ]);
+
+  activeCrossing = { capabilityId: tavilyGrant.id, hosts: ['api.tavily.com'] };
+  nextOutcome = { status: 'ok', provider: 'tavily', results: [] };
+  await invoke({ query: 'outer already recorded tavily' });
+  assert.equal(lastScope?.authorizeProvider?.('tavily'), true);
+  assert.equal(lastScope?.recordProviderUse?.('tavily'), true);
   assert.equal(h.usageRows().length, 1);
-  assert.equal(h.usageRows()[0]?.capabilityId, exaGrant.id);
+  activeCrossing = null;
+
+  const webSearch = new WebSearch({
+    keys: new ProviderKeys(new DatabaseSync(':memory:'), TEST_SECRET),
+  });
+  const checked = checkArgs({ query: 'effect v4' });
+  assert.equal('problem' in checked, false);
+  if ('problem' in checked) throw new Error(checked.problem);
+  let tavilyMode: 'cached' | 'no_key' | 'over_cap' = 'cached';
+  const priorityLayer = searchRoutingLayer.pipe(
+    Layer.provide(
+      makeSearchProvidersLayer({
+        authorize: Effect.fn('TestPriorityPreflight.authorize')(function* (input) {
+          for (const provider of input.preference.order) {
+            if (input.scope.authorizeProvider && !input.scope.authorizeProvider(provider)) {
+              return yield* new SearchDeniedError({
+                reason: 'policy',
+                provider,
+                message: `Policy denied ${provider}.`,
+              });
+            }
+          }
+        }),
+        providers: {
+          tavily: Effect.fn('TestPriorityPreflight.tavily')(function* () {
+            if (tavilyMode === 'cached') {
+              return {
+                status: 'ok',
+                cached: true,
+                results: [{ url: 'https://example.com/cached', title: 'Cached', content: 'ok' }],
+              };
+            }
+            if (tavilyMode === 'no_key') {
+              return { status: 'no_key', reason: 'missing', message: 'No Tavily key.' };
+            }
+            return yield* new SearchDeniedError({
+              reason: 'budget',
+              provider: 'tavily',
+              message: 'Over cap.',
+            });
+          }),
+          exa: Effect.fn('TestPriorityPreflight.exa')(function* () {
+            return { status: 'no_key', reason: 'missing', message: 'No Exa key.' };
+          }),
+        },
+      }),
+    ),
+  );
+  const modes: ReadonlyArray<'cached' | 'no_key' | 'over_cap'> = ['cached', 'no_key', 'over_cap'];
+  for (const mode of modes) {
+    tavilyMode = mode;
+    await invoke({ query: `priority-${mode}` });
+    await Effect.runPromiseExit(
+      Effect.gen(function* () {
+        const routing = yield* SearchRouting;
+        return yield* routing.search({
+          account: 'owner',
+          query: checked,
+          preference: { strategy: 'priority', order: ['tavily', 'exa'] },
+          scope: lastScope,
+          listResults: webSearch.listResults.bind(webSearch),
+        });
+      }).pipe(Effect.provide(priorityLayer)),
+    );
+  }
+  assert.equal(h.usageRows().length, 1);
 
   nextOutcome = { status: 'no_key', provider: 'tavily', message: 'Missing Tavily key.' };
   const tavilyNoKey = JSON.parse(await invoke({ query: 'effect v4' }));
@@ -505,11 +613,9 @@ test('webSearchTool exposes synchronous SearchScope.authorizeProvider for router
   await invoke({ query: 'effect v4', ...Object({ provider: 'tavily' }) });
   assert.equal(watched.length, deniedBefore);
   assert.equal(lastScope?.authorizeProvider?.('exa'), false);
+  assert.equal(lastScope?.recordProviderUse?.('exa'), false);
   assert.equal(lastScope?.authorizeProvider?.('tavily'), true);
 
-  const webSearch = new WebSearch({
-    keys: new ProviderKeys(new DatabaseSync(':memory:'), TEST_SECRET),
-  });
   const dispatched: string[] = [];
   const routingLayer = searchRoutingLayer.pipe(
     Layer.provide(
@@ -538,9 +644,6 @@ test('webSearchTool exposes synchronous SearchScope.authorizeProvider for router
       }),
     ),
   );
-  const checked = checkArgs({ query: 'effect v4' });
-  assert.equal('problem' in checked, false);
-  if ('problem' in checked) throw new Error(checked.problem);
 
   const deniedExit = await Effect.runPromiseExit(
     Effect.gen(function* () {
