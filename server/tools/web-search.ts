@@ -66,6 +66,7 @@ type WebSearchOptions = {
   endpoints?: Record<string, string>;
   timeoutMs?: number;
   report?: (message: string) => void;
+  hostExaConfigured?: boolean;
 };
 
 const CACHE_MS = 10 * 60_000,
@@ -86,6 +87,7 @@ export class WebSearch {
   declare endpoints: Record<string, string>;
   declare timeoutMs: number;
   declare report: (message: string) => void;
+  declare hostExaConfigured: boolean;
   declare cache: Lru<ProviderResult[]>;
   declare sources: Map<string, Map<string, string>>;
   declare holds: PersonalSpendHolds;
@@ -103,6 +105,7 @@ export class WebSearch {
       endpoints = {},
       timeoutMs = TIMEOUT_MS,
       report = () => {},
+      hostExaConfigured = false,
     }: WebSearchOptions = {} as WebSearchOptions,
   ) {
     Object.assign(this, {
@@ -116,6 +119,7 @@ export class WebSearch {
       endpoints: { ...endpoints },
       timeoutMs,
       report,
+      hostExaConfigured,
     });
     keys.db.exec(
       'CREATE TABLE IF NOT EXISTS treg_settings(account TEXT PRIMARY KEY, enabled INTEGER NOT NULL)',

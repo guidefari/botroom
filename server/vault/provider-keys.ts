@@ -62,6 +62,15 @@ export const decryptKey = (
   sealed: Sealed,
 ) => open({ dataKey, associatedData: aad(account, provider), ...sealed });
 
+const UNREADABLE_KEY_MESSAGES: Readonly<Record<string, string>> = {
+  openrouter:
+    'Your saved OpenRouter key can’t be read. Remove it and add it again in Settings → Models.',
+  treg: 'Your saved Treg key can’t be read. Replace it in Settings → Tools → Web search.',
+  tavily:
+    'Your saved Tavily key can’t be read. Remove it and add it again in Settings → Tools → Web search.',
+  exa: 'Your saved Exa key can’t be read. Remove it and add it again in Settings → Tools → Web search.',
+};
+
 export class ProviderKeys {
   declare db: DatabaseSync;
   declare now: () => number;
@@ -105,15 +114,10 @@ export class ProviderKeys {
     if (!row) return null;
     const unreadable = () =>
       new Error(
-        provider === 'openrouter'
-          ? 'Your saved OpenRouter key can’t be read. Remove it and add it again in Settings → Models.'
-          : provider.startsWith('custom-')
+        UNREADABLE_KEY_MESSAGES[provider] ??
+          (provider.startsWith('custom-')
             ? 'The saved key for one of your OpenAI-compatible providers can’t be read. Remove the provider and add it again in Settings → Models.'
-            : provider === 'treg'
-              ? 'Your saved Treg key can’t be read. Replace it in Settings → Tools → Web search.'
-              : provider === 'tavily'
-                ? 'Your saved Tavily key can’t be read. Remove it and add it again in Settings → Tools → Web search.'
-                : `Your saved ${provider} key can’t be read. Remove it and add it again in Settings → Tools → Voice.`,
+            : `Your saved ${provider} key can’t be read. Remove it and add it again in Settings → Tools → Voice.`),
       );
     if (!this.dataKey || row.version !== VERSION) throw unreadable();
     try {

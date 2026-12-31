@@ -50,7 +50,11 @@ export class HomeBackedSearch extends WebSearch {
     home: Pick<HomeFirecrawl, 'search'> | null,
     exa: Pick<ExaSearch, 'search'> | null = null,
   ) {
-    super(options);
+    super(
+      options
+        ? { ...options, hostExaConfigured: options.hostExaConfigured ?? Boolean(exa) }
+        : undefined,
+    );
     this.#home = home;
     this.#exa = exa;
   }
