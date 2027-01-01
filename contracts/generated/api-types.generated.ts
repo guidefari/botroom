@@ -11484,6 +11484,14 @@ export interface WebSearch {
   verificationNote?: string;
   exa?: WebSearchExa;
   routing?: SearchRoutingPreference | null;
+  availability?: {
+    tavily: {
+      status: "available" | "missing" | "unreadable";
+    };
+    exa: {
+      status: "available" | "missing" | "unreadable";
+    };
+  };
   budget: {
     capMicros: number | null;
     spentMicros: number;

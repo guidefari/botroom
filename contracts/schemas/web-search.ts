@@ -25,6 +25,15 @@ export const SearchRoutingPreference = z.strictObject({
 });
 export type SearchRoutingPreferenceValue = z.infer<typeof SearchRoutingPreference>;
 
+export const SearchProviderAvailability = z.strictObject({
+  status: z.enum(['available', 'missing', 'unreadable']),
+});
+export const SearchAvailability = z.strictObject({
+  tavily: SearchProviderAvailability,
+  exa: SearchProviderAvailability,
+});
+export type SearchAvailabilityValue = z.infer<typeof SearchAvailability>;
+
 export const WebSearchRoutingSet = z.strictObject({
   routing: SearchRoutingPreference.nullable(),
 });
@@ -71,6 +80,7 @@ export const WebSearch = z.looseObject({
   verificationNote: z.string().optional(),
   exa: WebSearchExa.optional(),
   routing: SearchRoutingPreference.nullable().optional(),
+  availability: SearchAvailability.optional(),
   budget: z.looseObject({
     capMicros: z.number().nullable(),
     spentMicros: z.number(),

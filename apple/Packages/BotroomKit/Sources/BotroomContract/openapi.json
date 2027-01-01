@@ -38487,6 +38487,37 @@
           "allowed": {
             "type": "boolean"
           },
+          "availability": {
+            "properties": {
+              "exa": {
+                "properties": {
+                  "status": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "status"
+                ],
+                "type": "object"
+              },
+              "tavily": {
+                "properties": {
+                  "status": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "status"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "tavily",
+              "exa"
+            ],
+            "type": "object"
+          },
           "budget": {
             "additionalProperties": {},
             "properties": {

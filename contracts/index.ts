@@ -538,6 +538,8 @@ export {
   WebSearchRoutingSet,
 } from './schemas/settings.ts';
 export type { SearchRoutingPreferenceValue } from './schemas/settings.ts';
+export { SearchAvailability, SearchProviderAvailability } from './schemas/web-search.ts';
+export type { SearchAvailabilityValue } from './schemas/web-search.ts';
 export * as settings from './schemas/settings.ts';
 export { ConstraintDecided, ConstraintDecision } from './schemas/constraints.ts';
 export {

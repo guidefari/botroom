@@ -719,6 +719,10 @@ test('web search routing enforces session auth, isolates accounts, validates inp
   const initialView = parseWebSearch(initial.body.data);
   assert.equal(initialView.provider, 'tavily');
   assert.equal(initialView.routing, null);
+  assert.deepEqual(initialView.availability, {
+    tavily: { status: 'missing' },
+    exa: { status: 'missing' },
+  });
 
   const singleExa = await h.call(routingPath, {
     auth: h.owner,
