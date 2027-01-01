@@ -26,6 +26,7 @@ function status(data: WebSearchSettings, id: Provider, explicit: boolean): Statu
 export function readSearchReadiness(data: WebSearchSettings): {
   provider: Provider;
   outcome: Outcome;
+  choices: readonly Provider[];
 } {
   const routing = data.routing;
   const items = (routing?.order ?? ['tavily', 'exa']).map((provider) => ({
@@ -33,9 +34,14 @@ export function readSearchReadiness(data: WebSearchSettings): {
     status: status(data, provider, routing != null),
   }));
   const ready = items.find((item) => item.status === 'available');
-  if (ready) return { provider: ready.provider, outcome: 'ready' };
+  if (ready) return { provider: ready.provider, outcome: 'ready', choices: [] };
+  const choices = items
+    .filter(
+      (item) => item.status === 'missing' && (item.provider !== 'exa' || data.exa !== undefined),
+    )
+    .map((item) => item.provider);
   const unreadable = items.find((item) => item.status === 'unreadable');
-  if (unreadable) return { provider: unreadable.provider, outcome: 'unreadable' };
-  if (routing) return { provider: routing.order[0], outcome: 'unavailable' };
-  return { provider: 'tavily', outcome: 'missing' };
+  if (unreadable) return { provider: unreadable.provider, outcome: 'unreadable', choices };
+  if (routing) return { provider: routing.order[0], outcome: 'unavailable', choices };
+  return { provider: 'tavily', outcome: 'missing', choices };
 }

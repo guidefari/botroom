@@ -5,6 +5,7 @@ import { useSettingsNavigation } from '@/routes';
 import { ConfirmDialog, Group, Help, InlineError, Row, SectionTitle, StorageNotice } from '@/forms';
 import {
   CORRUPT_SEARCH_PREFERENCE_CODE,
+  SearchKeyDisclosure,
   SearchKeyForm,
   SearchKeySteps,
   removeSearchKey,
@@ -194,11 +195,7 @@ function Loaded({
                     {!item.connected && (
                       <>
                         <SearchKeySteps settings={item} />
-                        <p className="text-sm leading-5 text-muted-foreground">
-                          {excluded
-                            ? `Your search routing excludes ${item.label}, so bots will not send searches to it. If you change routing to include ${item.label}, ${item.label} will receive the search query and bill your account according to your plan.`
-                            : `When your bots use ${item.label}, ${item.label} receives the search query and bills your account according to your plan.`}
-                        </p>
+                        <SearchKeyDisclosure label={item.label} excluded={excluded} />
                       </>
                     )}
                     <SearchKeyForm

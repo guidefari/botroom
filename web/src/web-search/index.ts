@@ -1,4 +1,4 @@
-export { SearchKeyForm, SearchKeySteps } from './SearchKeyForm';
+export { SearchKeyDisclosure, SearchKeyForm, SearchKeySteps } from './SearchKeyForm';
 export { SearchSetupCard } from './SearchSetupCard';
 export { readSearchReadiness } from './search-readiness';
 export {
