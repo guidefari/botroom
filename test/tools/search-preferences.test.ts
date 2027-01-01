@@ -160,6 +160,10 @@ test('WebSearch contract preserves Tavily fields and accepts optional exa and ro
       strategy: 'priority',
       order: ['exa'],
     },
+    availability: {
+      tavily: { status: 'unreadable' },
+      exa: { status: 'available' },
+    },
     budget: {
       capMicros: null,
       spentMicros: 0,
@@ -170,6 +174,10 @@ test('WebSearch contract preserves Tavily fields and accepts optional exa and ro
   assert.deepEqual(parsed.routing, { strategy: 'priority', order: ['exa'] });
   assert.equal(parsed.exa?.verification, 'first_use');
   assert.equal(parsed.exa?.hostConfigured, false);
+  assert.deepEqual(parsed.availability, {
+    tavily: { status: 'unreadable' },
+    exa: { status: 'available' },
+  });
   assert.equal(WebSearch.safeParse({ ...sample, routing: null, exa: undefined }).success, true);
   assert.equal(
     WebSearch.safeParse({
@@ -178,4 +186,11 @@ test('WebSearch contract preserves Tavily fields and accepts optional exa and ro
     }).success,
     false,
   );
+  for (const availability of [
+    { tavily: { status: 'inactive' }, exa: { status: 'available' } },
+    { tavily: { status: 'missing' } },
+    { tavily: { status: 'available', key: 'fixture-must-not-cross' }, exa: { status: 'missing' } },
+  ]) {
+    assert.equal(WebSearch.safeParse({ ...sample, availability }).success, false);
+  }
 });

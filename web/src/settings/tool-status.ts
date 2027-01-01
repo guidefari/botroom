@@ -1,5 +1,5 @@
 import { STATE_LABEL, providerState, type VoiceProvider } from '@/voice';
-import type { WebSearchSettings } from '@/web-search';
+import { readSearchReadiness, type WebSearchSettings } from '@/web-search';
 import type { AppleHealthSettings } from '@/settings/apple-health';
 import type { HomeAssistantSettings } from '@/settings/home-assistant';
 import type { WhatsAppSettings } from '@/settings/whatsapp';
@@ -10,22 +10,56 @@ export type ToolStatus = { value?: string; help?: string };
 
 export function searchStatus(data: WebSearchSettings): ToolStatus {
   if (data.treg?.enabled && data.treg.readable) return { value: 'Treg on' };
-  if (data.connected) {
-    if (data.readable === false)
-      return { value: 'Can’t read the key', help: 'Remove it and add it again.' };
-    return { value: `Key ending ${safeLast4(data.last4) ?? '····'}` };
+  const { provider, outcome } = readSearchReadiness(data);
+  const exa = data.exa;
+  const label = provider === 'exa' ? (exa?.label ?? 'Exa') : data.label;
+  if (outcome === 'ready') {
+    if (provider === 'tavily') {
+      if (data.connected) return { value: `Key ending ${safeLast4(data.last4) ?? '····'}` };
+      if (data.usingHouseholdKey)
+        return {
+          value: `Household ${label} key`,
+          help: 'Uses the household’s shared key until you add your own.',
+        };
+      return { value: `${label} key saved` };
+    }
+    if (exa?.connected && exa.readable !== false) {
+      const masked = safeLast4(exa.last4) ?? '····';
+      return exa.verification === 'first_use'
+        ? { value: `${label} key ending ${masked}`, help: 'Saved locally, checked on first use.' }
+        : { value: `${label} key ending ${masked}` };
+    }
+    if (exa?.hostConfigured) {
+      if (exa.connected && exa.readable === false)
+        return {
+          value: 'Host Exa (Automatic)',
+          help: `Your saved ${label} key can’t be read. Replace it in Web search settings.`,
+        };
+      return { value: 'Host Exa (Automatic)' };
+    }
+    return { value: `${label} key saved` };
   }
-  if (data.exa?.connected) {
-    if (data.exa.readable === false)
-      return { value: 'Can’t read Exa key', help: 'Remove it and add it again.' };
+  if (outcome === 'missing') return { help: 'Add a key so bots can search the web.' };
+  if (outcome === 'unreadable') {
+    if (provider === 'tavily' && data.usingHouseholdKey && !data.connected)
+      return {
+        value: 'Can’t read household key',
+        help: `Ask the household owner to replace the shared ${label} key in Web search settings.`,
+      };
     return {
-      value: `Exa key ending ${safeLast4(data.exa.last4) ?? '····'}`,
-      help:
-        data.exa.verification === 'first_use' ? 'Saved locally, checked on first use.' : undefined,
+      value: provider === 'tavily' ? 'Can’t read the key' : `Can’t read ${label} key`,
+      help: 'Replace it in Web search settings.',
     };
   }
-  if (data.exa?.hostConfigured) return { value: 'Host Exa (Automatic)' };
-  return { help: 'Add a key so bots can search the web.' };
+  if (provider === 'exa' && exa?.hostConfigured && !exa.connected)
+    return {
+      value: `${label} unavailable`,
+      help: `Host-configured ${label} only applies to Automatic. Add your own ${label} key or choose Automatic in Web search settings.`,
+    };
+  return {
+    value: `${label} unavailable`,
+    help: `${label} is selected for web searches. Add a key or change routing in Web search settings.`,
+  };
 }
 
 export function homeAssistantStatus(data: HomeAssistantSettings): ToolStatus {

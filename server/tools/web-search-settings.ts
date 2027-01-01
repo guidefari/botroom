@@ -60,6 +60,7 @@ export function searchSettings(search: WebSearch, account: string, hostExaConfig
       last4: treg.connected ? treg.last4 : null,
     },
     unknownHolds: search.holds.unknown(account),
+    availability: search.routing.availability(account, hostExaConfigured),
     ...providerSettings(search, account, spec),
     ...(exaSpec
       ? {

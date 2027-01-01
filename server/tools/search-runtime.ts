@@ -6,7 +6,9 @@ import { fenceSafe } from '../trust/index.ts';
 import { ExaProvider } from './exa-provider.ts';
 import type { ExaProviderError } from './exa-provider.ts';
 import { EXA_SEARCH } from './exa-search.ts';
-import { SearchPreferenceError, readSearchPreference } from './search-preferences.ts';
+import { SearchConfiguration, searchConfigurationLayer } from './search-configuration.ts';
+import type { SearchAvailabilityValue } from '../../contracts/index.ts';
+import type { Credentials } from '../vault/index.ts';
 import { DEFAULT_SEARCH_PROVIDER, searchProvider } from './search-registry.ts';
 import type { SearchProvider } from './search-registry.ts';
 import {
@@ -40,6 +42,7 @@ import { WebSearchError } from './web-search-settings.ts';
 
 export interface SearchRuntimeHost {
   readonly keys: { readonly db: DatabaseSync };
+  readonly credentials: Pick<Credentials, 'forAccount'>;
   readonly fetchImpl: typeof globalThis.fetch;
   readonly now: () => number;
   readonly timeoutMs: number;
@@ -67,6 +70,7 @@ export interface SearchRuntimeHost {
 }
 
 export interface SearchRuntime {
+  availability(account: string, hostExaConfigured: boolean): SearchAvailabilityValue;
   searchExplicit(
     account: string,
     checked: CheckedQuery,
@@ -141,6 +145,19 @@ const runExplicitSearch = Effect.fn('SearchRuntime.searchExplicit')(function* (
 ) {
   const routing = yield* SearchRouting;
   return yield* routing.search(request);
+});
+
+const readAvailability = Effect.fn('SearchRuntime.availability')(function* (
+  account: string,
+  hostExaConfigured: boolean,
+) {
+  const configuration = yield* SearchConfiguration;
+  return yield* configuration.availability(account, hostExaConfigured);
+});
+
+const readPreference = Effect.fn('SearchRuntime.preference')(function* (account: string) {
+  const configuration = yield* SearchConfiguration;
+  return yield* configuration.preference(account);
 });
 
 const runMeteredProvider = Effect.fn('SearchRuntime.queryProvider')(function* (
@@ -399,10 +416,16 @@ export function createSearchRuntime(host: SearchRuntimeHost): SearchRuntime {
   );
 
   const runtime = ManagedRuntime.make(
-    searchRoutingLayer.pipe(Layer.provide(providersLayer), Layer.provide(exaLayer)),
+    Layer.merge(
+      searchRoutingLayer.pipe(Layer.provide(providersLayer), Layer.provide(exaLayer)),
+      searchConfigurationLayer({ db: host.keys.db, credentials: host.credentials }),
+    ),
   );
 
   return {
+    availability(account, hostExaConfigured) {
+      return runtime.runSync(readAvailability(account, hostExaConfigured));
+    },
     async searchExplicit(
       account: string,
       checked: CheckedQuery,
@@ -410,20 +433,18 @@ export function createSearchRuntime(host: SearchRuntimeHost): SearchRuntime {
     ): Promise<SearchOutcome | null> {
       scope.signal?.throwIfAborted();
       const query = fenceSafe(checked.query, LIMITS.queryChars);
-      let preference;
-      try {
-        preference = readSearchPreference(host.keys.db, account);
-      } catch (error) {
-        if (error instanceof SearchPreferenceError) {
-          return {
-            status: 'refused',
-            query,
-            reason: error.code,
-            message: error.message,
-          };
-        }
-        throw error;
+      const preferenceExit = runtime.runSyncExit(readPreference(account));
+      if (Exit.isFailure(preferenceExit)) {
+        const failure = Cause.findErrorOption(preferenceExit.cause);
+        if (failure._tag === 'None') throw Cause.squash(preferenceExit.cause);
+        return {
+          status: 'refused',
+          query,
+          reason: failure.value.code,
+          message: failure.value.message,
+        };
       }
+      const preference = preferenceExit.value;
       if (preference === null) return null;
 
       const exit = await runtime.runPromiseExit(
