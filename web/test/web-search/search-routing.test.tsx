@@ -24,6 +24,10 @@ const BOTH_ACCOUNT_CONFIGURED: SearchProviderReadinessMap = {
   },
 };
 
+function openRouting() {
+  fireEvent.click(screen.getByRole('button', { name: 'Change routing' }));
+}
+
 function ControlledHarness({
   initial,
   providers = BOTH_ACCOUNT_CONFIGURED,
@@ -59,11 +63,11 @@ describe('SearchRoutingSection', () => {
     const view = render(
       <ControlledHarness initial={null} providers={providers(false)} onEmit={() => {}} />,
     );
-    expect(screen.getByText('Automatic uses your Exa key.')).toBeTruthy();
+    expect(screen.getByText('Uses Exa. Exa is checked on first use.')).toBeTruthy();
     view.rerender(
       <ControlledHarness initial={null} providers={providers(true)} onEmit={() => {}} />,
     );
-    expect(screen.getByText('Automatic uses the server’s Exa account.')).toBeTruthy();
+    expect(screen.getByText('Uses host Exa, Automatic only.')).toBeTruthy();
   });
 
   it('switches between automatic, single provider, priority fallback, and parallel blend with clear disclosures', () => {
@@ -72,14 +76,25 @@ describe('SearchRoutingSection', () => {
       <ControlledHarness initial={null} onEmit={(next) => emitted.push(next)} />,
     );
 
+    const expander = screen.getByRole('button', { name: 'Change routing' });
+    expect(expander.getAttribute('aria-expanded')).toBe('false');
+    expect(expander.getAttribute('aria-controls')).toBeTruthy();
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.getByText('Automatic')).toBeTruthy();
+    expect(
+      screen.getByText('Tries Tavily first, then Exa. Exa is checked on first use.'),
+    ).toBeTruthy();
+    fireEvent.click(expander);
+    expect(expander.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Hide routing' })).toBeTruthy();
+    expect(emitted).toEqual([]);
+
     const autoRadio = screen.getByRole('radio', { name: /Automatic \(default\)/ });
     const singleRadio = screen.getByRole('radio', { name: /One provider only/ });
     const priorityRadio = screen.getByRole('radio', { name: /Priority order/ });
     const blendRadio = screen.getByRole('radio', { name: /Blend results/ });
 
     expect(autoRadio.getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByText('Automatic tries Tavily first, then Exa if needed.')).toBeTruthy();
-    expect(screen.getByText(/Exa uses a locally saved key/)).toBeTruthy();
     expect(container.textContent).not.toMatch(/[$€£]\s*\d/);
 
     fireEvent.click(autoRadio);
@@ -94,37 +109,35 @@ describe('SearchRoutingSection', () => {
         .getByRole('radio', { name: /Tavily/ })
         .getAttribute('aria-checked'),
     ).toBe('true');
-    expect(
-      screen.getByText(/Single provider: sends each query only to Tavily, with no fallback to Exa/),
-    ).toBeTruthy();
+    expect(screen.getByText('Only Tavily')).toBeTruthy();
+    expect(screen.getByText('Exa excluded.')).toBeTruthy();
 
     fireEvent.click(within(singleGroup).getByRole('radio', { name: /Exa/ }));
     expect(emitted.at(-1)).toEqual({ strategy: 'priority', order: ['exa'] });
-    expect(
-      screen.getByText(/Single provider: sends each query only to Exa, with no fallback to Tavily/),
-    ).toBeTruthy();
+    expect(screen.getByText('Only Exa')).toBeTruthy();
+    expect(screen.getByText('Tavily excluded. Exa is checked on first use.')).toBeTruthy();
     expect(screen.getByText('Saved, unverified')).toBeTruthy();
     expect(screen.getByText('Key ending 5678. Saved locally, checked on first use.')).toBeTruthy();
 
     fireEvent.click(priorityRadio);
     expect(emitted.at(-1)).toEqual({ strategy: 'priority', order: ['exa', 'tavily'] });
-    expect(screen.getByText('Ready. Key ending 1234.')).toBeTruthy();
-    expect(screen.getByText('Saved, unverified')).toBeTruthy();
+    expect(screen.getByText('Priority: Exa, then Tavily')).toBeTruthy();
     expect(
       screen.getByText(
-        /Sequential fallback: sends each query to Exa first, and falls back to Tavily only if Exa is unavailable/,
+        'Uses Tavily if Exa returns no results or fails. Exa is checked on first use.',
       ),
     ).toBeTruthy();
+    expect(screen.getByText('Ready. Key ending 1234.')).toBeTruthy();
+    expect(screen.getByText('Saved, unverified')).toBeTruthy();
 
     fireEvent.click(blendRadio);
     expect(emitted.at(-1)).toEqual({ strategy: 'blend', order: ['exa', 'tavily'] });
     expect(blendRadio.getAttribute('aria-checked')).toBe('true');
     expect(screen.getByText('1st in blend')).toBeTruthy();
     expect(screen.getByText('2nd in blend')).toBeTruthy();
+    expect(screen.getByText('Blend: Exa + Tavily')).toBeTruthy();
     expect(
-      screen.getByText(
-        /Parallel search: sends each query to every ready account provider at the same time and merges results with Exa prioritized before Tavily\..*uses quota on each provider queried/,
-      ),
+      screen.getByText('Queries both ready providers in parallel. Exa is checked on first use.'),
     ).toBeTruthy();
 
     fireEvent.click(autoRadio);
@@ -142,6 +155,7 @@ describe('SearchRoutingSection', () => {
         onEmit={(next) => emitted.push(next)}
       />,
     );
+    openRouting();
 
     const list = screen.getByRole('list', { name: 'Search provider order' });
     const itemsBefore = within(list).getAllByRole('listitem');
@@ -195,6 +209,7 @@ describe('SearchRoutingSection', () => {
         onChange={(next) => emitted.push(next)}
       />,
     );
+    openRouting();
 
     const exaUp = screen.getByRole('button', { name: 'Move Exa up' });
     exaUp.focus();
@@ -242,6 +257,7 @@ describe('SearchRoutingSection', () => {
         onChange={(next) => emitted.push(next)}
       />,
     );
+    openRouting();
 
     const tavilyUp = screen.getByRole('button', { name: 'Move Tavily up' });
     tavilyUp.focus();
@@ -289,6 +305,7 @@ describe('SearchRoutingSection', () => {
         onChange={(next) => emitted.push(next)}
       />,
     );
+    openRouting();
 
     expect(
       screen.getByRole('radio', { name: /One provider only/ }).getAttribute('aria-checked'),
@@ -340,18 +357,14 @@ describe('SearchRoutingSection', () => {
     );
 
     expect(container.textContent).not.toContain('tvly-full-secret-token-should-never-render');
-    expect(screen.getByText('Ready to search with your saved key.')).toBeTruthy();
+    expect(screen.getByText('Blend: Tavily + Exa')).toBeTruthy();
+    expect(
+      screen.getByText(
+        'Queries both ready providers in parallel. Only Tavily is used until Exa has a usable key. Host Exa works in Automatic only.',
+      ),
+    ).toBeTruthy();
+    openRouting();
     expect(screen.getByText('Automatic only')).toBeTruthy();
-    expect(
-      screen.getByText(
-        'Host-configured for Automatic mode only. Add your own key to use this provider in explicit account routes.',
-      ),
-    ).toBeTruthy();
-    expect(
-      screen.getByText(
-        'Only Tavily has a usable account key right now, so queries are sent only to Tavily until another provider has an account key.',
-      ),
-    ).toBeTruthy();
 
     rerender(
       <SearchRoutingSection
@@ -360,18 +373,46 @@ describe('SearchRoutingSection', () => {
         onChange={() => {}}
       />,
     );
+    expect(screen.getByText('Only Exa')).toBeTruthy();
     expect(
       screen.getByText(
-        /Exa is only host-configured for Automatic mode and has no personal account key/,
+        'Tavily excluded. Exa has no account key. Host Exa works in Automatic only.',
       ),
     ).toBeTruthy();
 
     rerender(<SearchRoutingSection value={null} providers={providers} onChange={() => {}} />);
-    expect(
-      screen.getByText(
-        'Host-configured Exa is set on this server and applies to Automatic mode only.',
-      ),
-    ).toBeTruthy();
+    expect(screen.getByText('Automatic')).toBeTruthy();
+    expect(screen.getByText('Uses Tavily and host Exa, Automatic only.')).toBeTruthy();
+  });
+
+  it('keeps busy, locked and error states visible while routing controls stay hidden', () => {
+    const { rerender } = render(
+      <SearchRoutingSection
+        value={{ strategy: 'priority', order: ['tavily', 'exa'] }}
+        providers={BOTH_ACCOUNT_CONFIGURED}
+        busy
+        error="Could not save order."
+        onChange={() => {}}
+      />,
+    );
+    expect(screen.getByText('Saving search routing…')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe('Could not save order.');
+    expect(screen.queryByRole('radio')).toBeNull();
+
+    rerender(
+      <SearchRoutingSection
+        value={{ strategy: 'priority', order: ['tavily', 'exa'] }}
+        providers={BOTH_ACCOUNT_CONFIGURED}
+        unavailable
+        unavailableReason="Encrypted storage is locked on this host."
+        error="Could not save order."
+        onChange={() => {}}
+      />,
+    );
+    expect(screen.getByText('Routing changes unavailable')).toBeTruthy();
+    expect(screen.getByText('Encrypted storage is locked on this host.')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe('Could not save order.');
+    expect(screen.queryByRole('radio')).toBeNull();
   });
 
   it('locks controls during busy and unavailable states and supports keyboard strategy navigation', () => {
@@ -387,6 +428,8 @@ describe('SearchRoutingSection', () => {
 
     expect(container.querySelector('[aria-busy="true"]')).toBeTruthy();
     expect(screen.getByText('Saving search routing…')).toBeTruthy();
+    expect(screen.queryByRole('radio')).toBeNull();
+    openRouting();
     const blendWhileBusy = screen.getByRole('radio', { name: /Blend results/ });
     const exaUpWhileBusy = screen.getByRole('button', { name: 'Move Exa up' });
     expect(blendWhileBusy.getAttribute('aria-disabled')).toBe('true');

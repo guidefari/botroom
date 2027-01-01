@@ -45,7 +45,6 @@ export type MeteredProviderSpec = {
   readonly id: string;
   readonly label: string;
   readonly microsPerQuery: Micros;
-  readonly missingKeyMessage?: string;
   readonly costQuantity?: CostQuantity;
   readonly costMeta?: CostMeta;
 };
@@ -245,9 +244,7 @@ export class WebSearch {
     if (!credential || !key)
       return {
         status: 'no_key',
-        message:
-          provider.missingKeyMessage ??
-          `Web search isn’t set up. The person can add a ${provider.label} key in Settings → Tools → Web search. ${NO_SEARCH_GUIDANCE}`,
+        message: `Web search needs a connected provider. The person can use the search setup card or Settings → Tools → Web search. Never ask for a key in chat. ${NO_SEARCH_GUIDANCE}`,
       };
 
     signal?.throwIfAborted();

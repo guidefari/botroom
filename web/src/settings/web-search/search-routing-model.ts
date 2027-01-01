@@ -220,114 +220,81 @@ export function describeProviderReadiness(readiness: ProviderReadiness): {
   return { tone, badgeLabel, summary: detail ? `${summary} ${detail}` : summary };
 }
 
-function unverifiedNote(
-  order: readonly SearchProviderId[],
-  providers: SearchProviderReadinessMap,
-): string | null {
-  const unverified = order
-    .filter((id) => providers[id].readiness.state === 'saved_unverified')
-    .map((id) => providerLabel(id, providers));
-  if (unverified.length === 0) return null;
-  return `${unverified.join(' and ')} ${unverified.length === 1 ? 'uses' : 'use'} a locally saved key that is checked on first search rather than verified in advance.`;
+function exaRoutingNotes(providers: SearchProviderReadinessMap): string[] {
+  const notes: string[] = [];
+  if (providers.exa.readiness.state === 'saved_unverified')
+    notes.push('Exa is checked on first use.');
+  if (providers.exa.hostConfigured || providers.exa.readiness.state === 'host_only')
+    notes.push('Host Exa works in Automatic only.');
+  return notes;
 }
 
-export function describeRoutingDisclosure(
+export function describeRoutingSummary(
   value: SearchRoutingValue | null,
   providers: SearchProviderReadinessMap,
-): {
-  readonly summary: string;
-  readonly readinessNote: string | null;
-} {
+): { readonly label: string; readonly detail: string } {
+  const exaReady = isAccountConfigured(providers.exa.readiness);
+  const host = providers.exa.hostConfigured || providers.exa.readiness.state === 'host_only';
   if (value === null) {
     const tavilyReady = isAccountConfigured(providers.tavily.readiness);
-    const exaPersonal = isAccountConfigured(providers.exa.readiness);
-    if (providers.exa.hostConfigured || providers.exa.readiness.state === 'host_only') {
-      return {
-        summary: tavilyReady
-          ? 'Automatic sends searches to Tavily and the server’s Exa account together.'
-          : 'Automatic uses the server’s Exa account.',
-        readinessNote:
-          'Host-configured Exa is set on this server and applies to Automatic mode only.',
-      };
+    let detail: string;
+    if (host) {
+      detail = tavilyReady
+        ? 'Uses Tavily and host Exa, Automatic only.'
+        : 'Uses host Exa, Automatic only.';
+    } else if (exaReady) {
+      detail = tavilyReady ? 'Tries Tavily first, then Exa.' : 'Uses Exa.';
+      if (providers.exa.readiness.state === 'saved_unverified')
+        detail += ' Exa is checked on first use.';
+    } else if (tavilyReady) {
+      detail = 'Uses Tavily.';
+    } else {
+      detail = 'Connect a provider to start searching.';
     }
-    if (!exaPersonal) {
-      return {
-        summary: tavilyReady ? 'Automatic uses Tavily.' : 'Connect a provider to start searching.',
-        readinessNote: null,
-      };
-    }
-    return {
-      summary: tavilyReady
-        ? 'Automatic tries Tavily first, then Exa if needed.'
-        : 'Automatic uses your Exa key.',
-      readinessNote: unverifiedNote(['exa'], providers),
-    };
+    return { label: 'Automatic', detail };
   }
-
   const normalized = normalizeProviderOrder(value.order);
   if (normalized.length === 0) {
-    return {
-      summary:
-        'No valid search provider is selected. Choose Automatic (default) or pick a provider option below.',
-      readinessNote: null,
-    };
+    return { label: 'Search routing', detail: 'No valid search provider is selected.' };
   }
-
   if (normalized.length === 1) {
     const [onlyId] = normalized;
     const otherId: SearchProviderId = onlyId === 'tavily' ? 'exa' : 'tavily';
-    const onlyLabel = providerLabel(onlyId, providers);
-    const otherLabel = providerLabel(otherId, providers);
-    const onlyState = providers[onlyId].readiness.state;
-
-    let readinessNote: string | null = null;
-    if (onlyState === 'host_only') {
-      readinessNote = `${onlyLabel} is only host-configured for Automatic mode and has no personal account key. Add your own ${onlyLabel} key or switch back to Automatic; Botroom will not fall back to ${otherLabel} while only ${onlyLabel} is selected.`;
-    } else if (!isAccountConfigured(providers[onlyId].readiness)) {
-      readinessNote = `${onlyLabel} is not ready right now. Botroom will not fall back to ${otherLabel} while only ${onlyLabel} is selected.`;
-    } else {
-      readinessNote = unverifiedNote(normalized, providers);
-    }
-
-    return {
-      summary: `Single provider: sends each query only to ${onlyLabel}, with no fallback to ${otherLabel}. Sends one provider request per search; usage and charges depend on ${onlyLabel}’s own plan.`,
-      readinessNote,
-    };
+    const label = providerLabel(onlyId, providers);
+    const other = providerLabel(otherId, providers);
+    const readiness = providers[onlyId].readiness;
+    const parts = [`${other} excluded.`];
+    if (readiness.state === 'host_only') parts.push(`${label} has no account key.`);
+    else if (!isAccountConfigured(readiness)) parts.push(`${label} has no usable key.`);
+    if (onlyId === 'exa') parts.push(...exaRoutingNotes(providers));
+    return { label: `Only ${label}`, detail: parts.join(' ') };
   }
-
   const [firstId, secondId] = normalized;
   const firstLabel = providerLabel(firstId, providers);
   const secondLabel = providerLabel(secondId, providers);
   const firstUsable = isAccountConfigured(providers[firstId].readiness);
   const secondUsable = isAccountConfigured(providers[secondId].readiness);
-
-  let readinessNote: string | null = null;
-  if (!firstUsable && !secondUsable) {
-    readinessNote =
-      'Neither provider has a usable account key for this custom route right now. Host-only Exa applies to Automatic mode only. Add or repair a provider key, or switch to Automatic.';
-  } else if (firstUsable !== secondUsable) {
-    const onlyUsableLabel = firstUsable ? firstLabel : secondLabel;
-    if (value.strategy === 'blend') {
-      readinessNote = `Only ${onlyUsableLabel} has a usable account key right now, so queries are sent only to ${onlyUsableLabel} until another provider has an account key.`;
-    } else if (!firstUsable) {
-      readinessNote = `${firstLabel} has no usable account key right now, so Botroom skips it and searches with ${onlyUsableLabel}.`;
-    } else {
-      readinessNote = unverifiedNote([firstId], providers);
-    }
+  const parts: string[] = [];
+  let label: string;
+  if (value.strategy === 'priority') {
+    label = `Priority: ${firstLabel}, then ${secondLabel}`;
+    if (firstUsable && secondUsable)
+      parts.push(`Uses ${secondLabel} if ${firstLabel} returns no results or fails.`);
+    if (!firstUsable && secondUsable)
+      parts.push(`${firstLabel} has no usable key; uses ${secondLabel}.`);
+    else if (firstUsable && !secondUsable) parts.push(`${secondLabel} has no usable key.`);
+    else if (!firstUsable && !secondUsable) parts.push('Neither provider has a usable key.');
   } else {
-    readinessNote = unverifiedNote(normalized, providers);
+    label = `Blend: ${firstLabel} + ${secondLabel}`;
+    parts.push('Queries both ready providers in parallel.');
+    if (firstUsable !== secondUsable) {
+      const only = firstUsable ? firstLabel : secondLabel;
+      const missing = firstUsable ? secondLabel : firstLabel;
+      parts.push(`Only ${only} is used until ${missing} has a usable key.`);
+    } else if (!firstUsable && !secondUsable) {
+      parts.push('Neither provider has a usable key.');
+    }
   }
-
-  switch (value.strategy) {
-    case 'priority':
-      return {
-        summary: `Sequential fallback: sends each query to ${firstLabel} first, and falls back to ${secondLabel} only if ${firstLabel} is unavailable, errors, hits a provider rate limit, or returns no results. Botroom spending limits stop search instead of falling back. Usually sends one provider request per search when the first provider succeeds; usage and charges depend on each provider’s own plan.`,
-        readinessNote,
-      };
-    case 'blend':
-      return {
-        summary: `Parallel search: sends each query to every ready account provider at the same time and merges results with ${firstLabel} prioritized before ${secondLabel}. Querying multiple providers in parallel uses quota on each provider queried and may increase total usage or costs under each provider’s own billing terms.`,
-        readinessNote,
-      };
-  }
+  parts.push(...exaRoutingNotes(providers));
+  return { label, detail: parts.join(' ') };
 }

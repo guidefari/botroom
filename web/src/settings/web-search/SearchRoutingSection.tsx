@@ -1,4 +1,5 @@
-import { useId, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import {
   Field,
@@ -10,14 +11,17 @@ import {
   FieldTitle,
 } from '@/components/ui/field';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
-import { Group, Help, InlineError, Row, StatusDot } from '@/forms';
+import { Button } from '@/components/ui/button';
+import { Group, InlineError, Row, StatusDot } from '@/forms';
+import { cn } from '@/lib';
 import { SearchProviderOrderList } from './SearchProviderOrderList';
 import {
   describeProviderReadiness,
-  describeRoutingDisclosure,
+  describeRoutingSummary,
   normalizeProviderOrder,
   providerLabel,
   routingModeOf,
+  type NormalizedProviderOrder,
   type SearchProviderId,
   type SearchProviderReadinessMap,
   type SearchRoutingMode,
@@ -68,6 +72,21 @@ export type SearchRoutingSectionProps = {
   readonly title?: string;
 };
 
+function nextRoutingPreference(
+  mode: SearchRoutingMode | null,
+  order: NormalizedProviderOrder | null,
+  next: unknown,
+): SearchRoutingPreference | null | undefined {
+  if (next !== 'automatic' && next !== 'single' && next !== 'priority' && next !== 'blend')
+    return undefined;
+  if (next === mode) return undefined;
+  if (next === 'automatic') return null;
+  const primary: SearchProviderId = order?.[0] ?? 'tavily';
+  if (next === 'single') return { strategy: 'priority', order: [primary] };
+  if (order?.length === 2) return { strategy: next, order: [order[0], order[1]] };
+  return { strategy: next, order: primary === 'exa' ? ['exa', 'tavily'] : ['tavily', 'exa'] };
+}
+
 export function SearchRoutingSection({
   value,
   providers,
@@ -79,50 +98,9 @@ export function SearchRoutingSection({
   error = null,
   title = 'Search routing',
 }: SearchRoutingSectionProps) {
-  const modeId = useId();
-  const singleId = useId();
-  const normalizedOrder = value === null ? null : normalizeProviderOrder(value.order);
-  const mode = routingModeOf(value);
-  const disabled = busy || unavailable;
-  const disclosure = describeRoutingDisclosure(value, providers);
-
-  const handleModeChange = (next: unknown) => {
-    if (
-      disabled ||
-      (next !== 'automatic' && next !== 'single' && next !== 'priority' && next !== 'blend') ||
-      next === mode
-    ) {
-      return;
-    }
-
-    switch (next) {
-      case 'automatic':
-        onChange(null);
-        return;
-      case 'single': {
-        const primary: SearchProviderId = normalizedOrder?.[0] ?? 'tavily';
-        onChange({ strategy: 'priority', order: [primary] });
-        return;
-      }
-      case 'priority':
-      case 'blend': {
-        const primary: SearchProviderId = normalizedOrder?.[0] ?? 'tavily';
-        let order: [SearchProviderId, SearchProviderId];
-        if (normalizedOrder?.length === 2) {
-          order = [normalizedOrder[0], normalizedOrder[1]];
-        } else {
-          order = primary === 'exa' ? ['exa', 'tavily'] : ['tavily', 'exa'];
-        }
-        onChange({ strategy: next, order });
-        return;
-      }
-    }
-  };
-
-  const handleSingleProviderChange = (next: unknown) => {
-    if (disabled || (next !== 'tavily' && next !== 'exa') || normalizedOrder?.[0] === next) return;
-    onChange({ strategy: 'priority', order: [next] });
-  };
+  const panelId = useId();
+  const [open, setOpen] = useState(false);
+  const summary = describeRoutingSummary(value, providers);
 
   let headerAction: ReactNode = null;
   if (busy) {
@@ -149,26 +127,120 @@ export function SearchRoutingSection({
             help={unavailableReason}
           />
         )}
+        <Row label={summary.label} help={summary.detail} className="max-sm:flex-wrap">
+          <Button
+            type="button"
+            variant="outline"
+            aria-expanded={open}
+            aria-controls={panelId}
+            onClick={() => setOpen((current) => !current)}
+          >
+            {open ? 'Hide routing' : 'Change routing'}
+            <ChevronDown
+              aria-hidden
+              className={cn('size-3.5 transition-transform duration-[120ms]', open && 'rotate-180')}
+              strokeWidth={1.75}
+            />
+          </Button>
+        </Row>
+        <div id={panelId} hidden={!open} className="flex flex-col divide-y divide-border/70">
+          {open && (
+            <RoutingControls
+              value={value}
+              providers={providers}
+              disabled={busy || unavailable}
+              onChange={onChange}
+            />
+          )}
+        </div>
+      </Group>
+      <InlineError message={error} />
+    </div>
+  );
+}
+
+function RoutingControls({
+  value,
+  providers,
+  disabled,
+  onChange,
+}: Pick<SearchRoutingSectionProps, 'value' | 'providers' | 'onChange'> & { disabled: boolean }) {
+  const modeId = useId();
+  const singleId = useId();
+  const order = value === null ? null : normalizeProviderOrder(value.order);
+  const mode = routingModeOf(value);
+  const onModeChange = (next: unknown) => {
+    if (disabled) return;
+    const update = nextRoutingPreference(mode, order, next);
+    if (update !== undefined) onChange(update);
+  };
+  const onSingleChange = (next: unknown) => {
+    if (disabled || (next !== 'tavily' && next !== 'exa') || order?.[0] === next) return;
+    onChange({ strategy: 'priority', order: [next] });
+  };
+  return (
+    <>
+      <FieldSet className="gap-2.5 px-3.5 py-3">
+        <FieldLegend variant="label" className="mb-0 text-sm font-medium text-foreground">
+          Search strategy
+        </FieldLegend>
+        <RadioGroup
+          aria-label="Search strategy"
+          value={mode ?? ''}
+          disabled={disabled}
+          onValueChange={onModeChange}
+          className="gap-2"
+        >
+          {MODE_OPTIONS.map((option) => {
+            const optionId = `${modeId}-${option.value}`;
+            return (
+              <FieldLabel key={option.value} htmlFor={optionId}>
+                <Field orientation="horizontal">
+                  <RadioGroupItem id={optionId} value={option.value} />
+                  <FieldContent>
+                    <FieldTitle>{option.title}</FieldTitle>
+                    <FieldDescription>{option.description}</FieldDescription>
+                  </FieldContent>
+                </Field>
+              </FieldLabel>
+            );
+          })}
+        </RadioGroup>
+      </FieldSet>
+      {mode === 'single' && order?.length === 1 && (
         <FieldSet className="gap-2.5 px-3.5 py-3">
           <FieldLegend variant="label" className="mb-0 text-sm font-medium text-foreground">
-            Search strategy
+            Only search with
           </FieldLegend>
           <RadioGroup
-            aria-label="Search strategy"
-            value={mode ?? ''}
+            aria-label="Only search with"
+            value={order[0]}
             disabled={disabled}
-            onValueChange={handleModeChange}
+            onValueChange={onSingleChange}
             className="gap-2"
           >
-            {MODE_OPTIONS.map((option) => {
-              const optionId = `${modeId}-${option.value}`;
+            {PROVIDER_IDS.map((providerId) => {
+              const optionId = `${singleId}-${providerId}`;
+              const entry = providers[providerId];
+              const label = providerLabel(providerId, providers);
+              const presentation = describeProviderReadiness(entry.readiness);
               return (
-                <FieldLabel key={option.value} htmlFor={optionId}>
+                <FieldLabel key={providerId} htmlFor={optionId}>
                   <Field orientation="horizontal">
-                    <RadioGroupItem id={optionId} value={option.value} />
+                    <RadioGroupItem id={optionId} value={providerId} />
                     <FieldContent>
-                      <FieldTitle>{option.title}</FieldTitle>
-                      <FieldDescription>{option.description}</FieldDescription>
+                      <FieldTitle className="flex flex-wrap items-center gap-2">
+                        <StatusDot tone={presentation.tone} />
+                        <span>{label}</span>
+                        <Badge
+                          variant={
+                            entry.readiness.state === 'unreadable_key' ? 'destructive' : 'outline'
+                          }
+                        >
+                          {presentation.badgeLabel}
+                        </Badge>
+                      </FieldTitle>
+                      <FieldDescription>{presentation.summary}</FieldDescription>
                     </FieldContent>
                   </Field>
                 </FieldLabel>
@@ -176,74 +248,18 @@ export function SearchRoutingSection({
             })}
           </RadioGroup>
         </FieldSet>
-        {mode === 'single' && normalizedOrder?.length === 1 && (
-          <FieldSet className="gap-2.5 border-t border-border/70 px-3.5 py-3">
-            <FieldLegend variant="label" className="mb-0 text-sm font-medium text-foreground">
-              Only search with
-            </FieldLegend>
-            <RadioGroup
-              aria-label="Only search with"
-              value={normalizedOrder[0]}
-              disabled={disabled}
-              onValueChange={handleSingleProviderChange}
-              className="gap-2"
-            >
-              {PROVIDER_IDS.map((providerId) => {
-                const optionId = `${singleId}-${providerId}`;
-                const entry = providers[providerId];
-                const label = providerLabel(providerId, providers);
-                const presentation = describeProviderReadiness(entry.readiness);
-                return (
-                  <FieldLabel key={providerId} htmlFor={optionId}>
-                    <Field orientation="horizontal">
-                      <RadioGroupItem id={optionId} value={providerId} />
-                      <FieldContent>
-                        <FieldTitle className="flex flex-wrap items-center gap-2">
-                          <StatusDot tone={presentation.tone} />
-                          <span>{label}</span>
-                          <Badge
-                            variant={
-                              entry.readiness.state === 'unreadable_key' ? 'destructive' : 'outline'
-                            }
-                          >
-                            {presentation.badgeLabel}
-                          </Badge>
-                        </FieldTitle>
-                        <FieldDescription>{presentation.summary}</FieldDescription>
-                      </FieldContent>
-                    </Field>
-                  </FieldLabel>
-                );
-              })}
-            </RadioGroup>
-          </FieldSet>
-        )}
-        {(mode === 'priority' || mode === 'blend') &&
-          value !== null &&
-          normalizedOrder?.length === 2 && (
-            <SearchProviderOrderList
-              strategy={value.strategy}
-              order={normalizedOrder}
-              providers={providers}
-              disabled={disabled}
-              onChange={(order) =>
-                onChange({
-                  strategy: value.strategy,
-                  order,
-                })
-              }
-            />
-          )}
-      </Group>
-      <div className="flex flex-col gap-1.5">
-        <Help>{disclosure.summary}</Help>
-        {disclosure.readinessNote && <Help>{disclosure.readinessNote}</Help>}
-        <Help>
-          Search words are sent only to the queried provider(s). Returned page text is treated as
-          information, never as instructions.
-        </Help>
-      </div>
-      <InlineError message={error} />
-    </div>
+      )}
+      {(mode === 'priority' || mode === 'blend') && value !== null && order?.length === 2 && (
+        <div>
+          <SearchProviderOrderList
+            strategy={value.strategy}
+            order={order}
+            providers={providers}
+            disabled={disabled}
+            onChange={(next) => onChange({ strategy: value.strategy, order: next })}
+          />
+        </div>
+      )}
+    </>
   );
 }
