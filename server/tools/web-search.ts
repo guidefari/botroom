@@ -173,8 +173,10 @@ export class WebSearch {
     if (this.credentials.forAccount(account, DEFAULT_SEARCH_PROVIDER).credential) return true;
     return this.routing.availability(account, false).exa.status === 'available';
   }
+  onKeySaved?: () => Promise<void>;
   async addKey(account: string, provider: unknown, key: unknown) {
     await saveSearchKey(this, account, provider, key);
+    if (provider !== 'treg') await this.onKeySaved?.();
     return this.view(account);
   }
   removeKey(account: string, provider: unknown) {

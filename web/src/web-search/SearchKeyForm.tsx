@@ -52,6 +52,22 @@ export function SearchKeySteps({ settings }: { settings: Pick<WebSearchSettings,
   );
 }
 
+export function SearchKeyDisclosure({
+  label,
+  excluded = false,
+}: {
+  label: string;
+  excluded?: boolean;
+}) {
+  return (
+    <p className="text-sm leading-5 text-muted-foreground">
+      {excluded
+        ? `Your search routing excludes ${label}, so bots will not send searches to it. If you change routing to include ${label}, ${label} will receive the search query and bill your account according to your plan.`
+        : `When your bots use ${label}, ${label} receives the search query and bills your account according to your plan.`}
+    </p>
+  );
+}
+
 export function SearchKeyForm({
   settings,
   mode = 'add',
@@ -107,7 +123,17 @@ export function SearchKeyForm({
       });
   };
   return (
-    <form onSubmit={submit} className="flex flex-col gap-2" data-search-key-form>
+    <form
+      onSubmit={submit}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || !onCancel) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!locked) onCancel();
+      }}
+      className="flex flex-col gap-2"
+      data-search-key-form
+    >
       <Label htmlFor={fieldId}>
         {mode === 'replace' ? `New ${settings.label} API key` : `${settings.label} API key`}
       </Label>
@@ -123,12 +149,13 @@ export function SearchKeyForm({
           onChange={(event) => setValue(event.target.value)}
           ref={focusOnMount}
         />
-        <div className="flex shrink-0 gap-2">
+        <div className="flex shrink-0 flex-wrap gap-2">
           <Button type="submit" size="lg" disabled={locked || !value.trim()}>
             {pending ? pendingLabel : idleLabel}
           </Button>
           {onCancel && (
             <Button
+              type="button"
               variant="outline"
               size="lg"
               disabled={locked}

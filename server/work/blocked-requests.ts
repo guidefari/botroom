@@ -99,6 +99,18 @@ export class BlockedRequests {
   watch(chatId: string, run: BlockedRun, target: BlockTarget): string | null {
     const context = this.capture(chatId, run, target);
     if (!context) return null;
+    if (target.kind === 'search-key') {
+      const prior = this.store.db
+        .prepare(
+          `SELECT b.id,c.status FROM blocked_requests b JOIN action_continuations c
+         ON c.kind='blocked' AND c.referenceId=b.id
+         WHERE b.rootRunId=? AND json_extract(b.target,'$.kind')='search-key'
+         ORDER BY b.rowid LIMIT 1`,
+        )
+        .get(run!.rootRunId);
+      if (prior && typeof prior.id === 'string')
+        return prior.status === 'pending' ? prior.id : null;
+    }
     const serialized = JSON.stringify(target);
     const id = createHash('sha256')
       .update(JSON.stringify([run!.id, serialized]))

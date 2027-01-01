@@ -103,19 +103,31 @@ test('no key: one request waits for a valid key, searches automatically on its o
   expect(blocked.continuations).toEqual([
     { referenceId: expect.any(String), rootRunId: root, status: 'pending' },
   ]);
+  const connectExa = card.getByRole('button', { name: 'Connect Exa' });
+  const connectTavily = card.getByRole('button', { name: 'Connect Tavily' });
+  await expect(connectExa).toBeVisible();
+  await expect(connectTavily).toBeVisible();
+  await expect(card.getByRole('link', { name: /Open app\.tavily\.com/ })).toHaveCount(0);
+  await expect(card.getByText(/turn off “Allow use of query data”/)).toHaveCount(0);
+
+  await connectTavily.click();
   const link = card.getByRole('link', { name: /Open app\.tavily\.com/ });
   await expect(link).toHaveAttribute('href', 'https://app.tavily.com');
   await expect(link).toHaveAttribute('target', '_blank');
   await expect(card.getByText(/turn off “Allow use of query data”/)).toBeVisible();
+  await expect(
+    card.getByText(
+      'When your bots use Tavily, Tavily receives the search query and bills your account according to your plan.',
+    ),
+  ).toBeVisible();
 
-  await card.getByRole('button', { name: 'Add key' }).click();
   await card.getByLabel('Tavily API key').fill('tvly-someone-elses-key');
-  await card.getByRole('button', { name: 'Check and save' }).click();
+  await card.getByRole('button', { name: 'Connect', exact: true }).click();
   await expect(card.getByText(/didn’t accept that key/)).toBeVisible();
   expect(await probe()).toEqual(blocked);
   expect(ownerMessages).toBe(1);
   await card.getByLabel('Tavily API key').fill(KEY);
-  await card.getByRole('button', { name: 'Check and save' }).click();
+  await card.getByRole('button', { name: 'Connect', exact: true }).click();
   await expect(
     page.getByText('Web search is set up. Botroom resumes this request if it is still eligible.'),
   ).toBeVisible();
