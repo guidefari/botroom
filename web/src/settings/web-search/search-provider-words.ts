@@ -17,53 +17,36 @@ export function searchProviderStatus(data: SearchProviderItem): {
 } {
   const hostConfigured = isHostConfigured(data);
   if (onHouseholdKey(data)) {
-    return {
-      tone: 'online',
-      words: 'Searching on the household’s shared key until you add your own.',
-    };
+    return { tone: 'online', words: 'Household key' };
   }
   if (data.connected) {
     if (data.readable === false) {
       return {
         tone: 'attention',
         words: hostConfigured
-          ? 'Your saved key can’t be read. Remove it and add it again. Host-configured Exa applies to Automatic mode only.'
-          : 'Your saved key can’t be read. Remove it and add it again.',
+          ? 'Can’t read saved key. Host Exa works in Automatic only.'
+          : 'Can’t read saved key. Replace or remove it.',
       };
     }
     const masked = safeLast4(data.last4) ?? '····';
-    const sharing =
-      data.householdCanUse === true
-        ? 'Your household can use it until they add their own.'
-        : 'Only your requests use it.';
+    const sharing = data.householdCanUse === true ? ' · household can use' : '';
     if (data.verification === 'first_use') {
-      const note = data.verificationNote?.trim() || 'Saved locally, checked on first use.';
-      const hostNote = hostConfigured ? ' Separate from the host-configured key.' : '';
+      const note = (
+        data.verificationNote?.trim() || 'Saved locally, checked on first use.'
+      ).replace(/\.$/, '');
       return {
         tone: 'attention',
         badge: 'Saved, unverified',
-        words: `Key ending ${masked}. ${note} ${sharing}${hostNote}`,
+        words: `${note} · ending ${masked}${sharing}`,
       };
     }
-    return {
-      tone: 'online',
-      words: `Key ending ${masked}. ${sharing}`,
-    };
+    return { tone: 'online', words: `Connected · ending ${masked}${sharing}` };
   }
-  if (hostConfigured) {
-    return {
-      tone: 'off',
-      words:
-        'Configured on this server host for Automatic mode only. Add your own key to keep Exa requests on your account or use custom routes.',
-    };
-  }
+  if (hostConfigured) return { tone: 'off', words: 'Host key · Automatic only' };
   if (data.provider === 'exa') {
-    return {
-      tone: 'off',
-      words: 'Connect a key to use this provider. Account keys are not shared with your household.',
-    };
+    return { tone: 'off', words: 'Not connected · not shared with household' };
   }
-  return { tone: 'off', words: 'Connect a key to use this provider.' };
+  return { tone: 'off', words: 'Not connected' };
 }
 
 export function searchSpend(budget: WebSearchSettings['budget']) {

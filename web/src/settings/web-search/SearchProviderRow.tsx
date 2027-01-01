@@ -12,17 +12,20 @@ export function SearchProviderRow({
   data,
   busy,
   editing,
+  excluded,
   onEdit,
   onRemove,
 }: {
   data: SearchProviderItem;
   busy: boolean;
   editing: boolean;
+  excluded: boolean;
   onEdit: () => void;
   onRemove: () => void;
 }) {
   const { tone, words, badge } = searchProviderStatus(data);
   const hostConfigured = isHostConfigured(data);
+  const household = onHouseholdKey(data);
   return (
     <>
       <Row
@@ -32,21 +35,12 @@ export function SearchProviderRow({
             <span>{data.label}</span>
             {badge && <Badge variant="outline">{badge}</Badge>}
             {hostConfigured && <Badge variant="outline">Host configured</Badge>}
+            {excluded && <Badge variant="outline">Excluded by routing</Badge>}
           </span>
         }
-        help={
-          <>
-            {words}
-            {data.price && (
-              <>
-                <br />
-                {data.price}
-              </>
-            )}
-          </>
-        }
+        help={words}
       >
-        {!editing && (
+        {!editing && !household && (
           <KeyRowActions
             saved={data.connected}
             busy={busy}
@@ -58,7 +52,7 @@ export function SearchProviderRow({
           />
         )}
       </Row>
-      {onHouseholdKey(data) && !editing && (
+      {household && !editing && (
         <UsingHouseholdKey
           what={`${data.label} key`}
           disabled={busy || !data.storage}

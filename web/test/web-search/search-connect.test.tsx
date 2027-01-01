@@ -25,13 +25,50 @@ test.each(excludedCases)(
   async (label, settings) => {
     stubFetch(v1Only((path) => (path === '/api/v1/web-search' ? settings : {})));
     await renderInRouter(<WebSearchSection />, workspaceForAccount(`acct-excluded-${label}`));
-    fireEvent.click(await screen.findByRole('button', { name: `Connect ${label}` }));
+    const connect = await screen.findByRole('button', { name: `Connect ${label}` });
+    expect(screen.getAllByText('Excluded by routing')).toHaveLength(1);
+    expect(screen.queryByText(/Your search routing excludes/)).toBeNull();
+    expect(screen.queryByText(/When your bots use/)).toBeNull();
+    fireEvent.click(connect);
     expect(screen.getByRole('button', { name: 'Connect' })).toBeTruthy();
     const disclosure = screen.getByText(/Your search routing excludes/).textContent;
     expect(disclosure).toContain(`excludes ${label}, so bots will not send searches to it`);
     expect(disclosure).toContain(`${label} will receive the search query and bill your account`);
   },
 );
+
+test.each([
+  [
+    'Tavily',
+    searchSettings({ connected: true, readable: false }),
+    'Can’t read saved key. Replace or remove it.',
+  ],
+  [
+    'host Exa',
+    searchSettings({
+      exa: exaSettings({ connected: true, readable: false, hostConfigured: true }),
+    }),
+    'Can’t read saved key. Host Exa works in Automatic only.',
+  ],
+])('unreadable %s status stays clear with replace and remove', async (name, settings, copy) => {
+  stubFetch(v1Only((path) => (path === '/api/v1/web-search' ? settings : {})));
+  await renderInRouter(<WebSearchSection />, workspaceForAccount(`acct-unreadable-${name}`));
+  expect(await screen.findByText(copy)).toBeTruthy();
+  expect(screen.getByRole('button', { name: /^Replace / })).toBeTruthy();
+  expect(screen.getByRole('button', { name: /^Remove / })).toBeTruthy();
+});
+
+test('locked storage disables Connect and explains why', async () => {
+  const settings = searchSettings({ storage: false, exa: exaSettings({ storage: false }) });
+  stubFetch(v1Only((path) => (path === '/api/v1/web-search' ? settings : {})));
+  await renderInRouter(<WebSearchSection />, workspaceForAccount('acct-locked'));
+  expect(await screen.findByText('Not connected · not shared with household')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Connect Exa' }).hasAttribute('disabled')).toBe(true);
+  expect(screen.getByRole('button', { name: 'Connect Tavily' }).hasAttribute('disabled')).toBe(
+    true,
+  );
+  expect(screen.getByText(/Botroom can’t save keys yet because/)).toBeTruthy();
+});
 
 test('workspace owner with household sharing is told members can use Tavily in status and form', async () => {
   const settings = searchSettings({
@@ -42,11 +79,7 @@ test('workspace owner with household sharing is told members can use Tavily in s
   });
   stubFetch(v1Only((path) => (path === '/api/v1/web-search' ? settings : {})));
   await renderInRouter(<WebSearchSection />, workspaceForAccount('acct-owner'));
-  expect(
-    await screen.findByText(
-      /Key ending 1234\. Your household can use it until they add their own\./,
-    ),
-  ).toBeTruthy();
+  expect(await screen.findByText(/Connected · ending 1234 · household can use/)).toBeTruthy();
   expect(screen.queryByText(/Only your requests use it/)).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Replace Tavily key' }));
   expect(
@@ -61,10 +94,9 @@ test('non-owner household Tavily keeps shared wording and a personal key form', 
   const settings = searchSettings({ usingHouseholdKey: true });
   stubFetch(v1Only((path) => (path === '/api/v1/web-search' ? settings : {})));
   await renderInRouter(<WebSearchSection />, workspaceForAccount('acct-member'));
-  expect(
-    await screen.findByText(/Searching on the household’s shared key until you add your own\./),
-  ).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Connect Tavily' }));
+  expect(await screen.findByText('Household key')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Connect Tavily' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Add your own' }));
   expect(
     await screen.findByText(
       /Only your requests use it, and you’ll only see its last four characters\./,
@@ -114,7 +146,7 @@ test('connecting submits once, blocks routing changes while pending, and refresh
   expect(posts().filter((call) => call.path === '/api/v1/web-search/routing')).toEqual([]);
 
   act(() => resolveSave?.());
-  await screen.findByText(/Key ending 9012\. Saved locally, checked on first use\./);
+  await screen.findByText(/Saved locally, checked on first use · ending 9012/);
   expect(view.client.getQueryData(['web-search', 'acct-connect'])).toMatchObject({
     exa: { connected: true, last4: '9012' },
     availability: { exa: { status: 'available' } },

@@ -187,6 +187,7 @@ function Loaded({
                   data={item}
                   busy={anyBusy}
                   editing={editing}
+                  excluded={excluded}
                   onEdit={() => setEditingProvider(item.provider)}
                   onRemove={() => setRemovingProvider(item.provider)}
                 />
@@ -215,8 +216,8 @@ function Loaded({
         <StorageNotice available={data.storage} />
         <Help>
           {data.exa
-            ? 'A bot’s search words are sent only to the search provider used for that query. Account Exa keys stay on your account and are not shared with your household. Page text that comes back is treated as information, never as instructions.'
-            : `A bot’s search words are sent to ${data.label}. Page text that comes back is treated as information, never as instructions.`}
+            ? 'Each provider used receives the search query. Your Exa key stays private to your account.'
+            : `Search words go only to ${data.label}.`}
         </Help>
         <InlineError message={providerError} />
       </div>
@@ -253,7 +254,11 @@ function Loaded({
           if (!open) setRemovingProvider(null);
         }}
         title={removingItem ? `Remove your ${removingItem.label} key?` : ''}
-        description="This removes your key for this provider. Other search settings and your spend history stay the same."
+        description={
+          removingItem?.householdCanUse === true
+            ? 'This removes your key for this provider. Household members will stop using it. Other search settings and your spend history stay the same.'
+            : 'This removes your key for this provider. Other search settings and your spend history stay the same.'
+        }
         confirmLabel="Remove key"
         onConfirm={() => {
           const target = removingItem?.provider;
