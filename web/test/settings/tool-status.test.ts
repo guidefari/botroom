@@ -1,12 +1,14 @@
 import type { AppleHealthSettings } from '@/settings/apple-health';
 import type { WhatsAppSettings } from '@/settings/whatsapp';
-import type { WebSearchExaSettings, WebSearchSettings } from '@/web-search';
+import type { SearchRoutingPreference, WebSearchSettings } from '@/web-search';
 import {
   appleHealthStatus,
   searchStatus,
   voiceStatus,
   whatsappStatus,
+  type ToolStatus,
 } from '@/settings/tool-status';
+import { exaSettings, searchSettings } from '../web-search/fixtures';
 
 const summary = (stt: string, tts: string, call: string) =>
   voiceStatus([
@@ -94,43 +96,99 @@ test('Tools surfaces WhatsApp status labels and connected warnings cleanly', () 
 });
 
 test('Tools reports Exa saved-unverified and host-only Automatic status distinctly', () => {
-  const exa: WebSearchExaSettings = {
-    provider: 'exa',
-    label: 'Exa',
-    price: '',
-    storage: true,
-    allowed: true,
-    connected: false,
-    usingHouseholdKey: false,
-    readable: null,
-    last4: null,
-    verification: 'first_use',
-    verificationNote: 'Saved locally, checked on first use.',
-    hostConfigured: true,
-    setup: { keysUrl: 'https://dashboard.exa.ai', linkLabel: 'Open', steps: [], cost: '' },
-  };
-  const base: WebSearchSettings = {
-    provider: 'tavily',
-    label: 'Tavily',
-    price: '',
-    storage: true,
-    allowed: true,
-    connected: false,
-    usingHouseholdKey: false,
-    readable: null,
-    last4: null,
-    setup: { keysUrl: 'https://app.tavily.com', linkLabel: 'Open', steps: [], cost: '' },
-    budget: { capMicros: null, spentMicros: 0, state: 'ok' },
-    exa,
-  };
-  expect(searchStatus(base)).toEqual({ value: 'Host Exa (Automatic)' });
+  const exa = exaSettings({ hostConfigured: true });
+  expect(searchStatus(searchSettings({ exa }))).toEqual({ value: 'Host Exa (Automatic)' });
   expect(
-    searchStatus({
-      ...base,
-      exa: { ...exa, connected: true, readable: true, last4: '9012' },
-    }),
+    searchStatus(
+      searchSettings({ exa: { ...exa, connected: true, readable: true, last4: '9012' } }),
+    ),
   ).toEqual({
     value: 'Exa key ending 9012',
     help: 'Saved locally, checked on first use.',
   });
+});
+
+const exaOnly: SearchRoutingPreference = { strategy: 'priority', order: ['exa'] };
+const tavilyOnly: SearchRoutingPreference = { strategy: 'priority', order: ['tavily'] };
+const priority: SearchRoutingPreference = { strategy: 'priority', order: ['tavily', 'exa'] };
+
+const searchCases: readonly (readonly [string, Partial<WebSearchSettings>, ToolStatus])[] = [
+  [
+    'household Tavily',
+    { usingHouseholdKey: true },
+    {
+      value: 'Household Tavily key',
+      help: 'Uses the household’s shared key until you add your own.',
+    },
+  ],
+  [
+    'readable Exa only',
+    { exa: exaSettings({ connected: true, readable: true, last4: '9012' }) },
+    { value: 'Exa key ending 9012', help: 'Saved locally, checked on first use.' },
+  ],
+  [
+    'chosen missing Exa',
+    { connected: true, readable: true, last4: '1234', routing: exaOnly },
+    {
+      value: 'Exa unavailable',
+      help: 'Exa is selected for web searches. Add a key or change routing in Web search settings.',
+    },
+  ],
+  [
+    'chosen missing Tavily',
+    {
+      routing: tavilyOnly,
+      exa: exaSettings({ connected: true, readable: true, last4: '9012' }),
+    },
+    {
+      value: 'Tavily unavailable',
+      help: 'Tavily is selected for web searches. Add a key or change routing in Web search settings.',
+    },
+  ],
+  [
+    'host-only Exa explicit',
+    { routing: exaOnly, exa: exaSettings({ hostConfigured: true }) },
+    {
+      value: 'Exa unavailable',
+      help: 'Host-configured Exa only applies to Automatic. Add your own Exa key or choose Automatic in Web search settings.',
+    },
+  ],
+  [
+    'unreadable Exa explicit with host',
+    {
+      routing: exaOnly,
+      availability: { tavily: { status: 'missing' }, exa: { status: 'available' } },
+      exa: exaSettings({ connected: true, readable: false, hostConfigured: true, last4: '9012' }),
+    },
+    { value: 'Can’t read Exa key', help: 'Replace it in Web search settings.' },
+  ],
+  [
+    'unreadable Tavily',
+    { connected: true, readable: false },
+    { value: 'Can’t read the key', help: 'Replace it in Web search settings.' },
+  ],
+  [
+    'unreadable household Tavily',
+    {
+      usingHouseholdKey: true,
+      availability: { tavily: { status: 'unreadable' }, exa: { status: 'missing' } },
+    },
+    {
+      value: 'Can’t read household key',
+      help: 'Ask the household owner to replace the shared Tavily key in Web search settings.',
+    },
+  ],
+  [
+    'priority fallback Exa',
+    {
+      routing: priority,
+      exa: exaSettings({ connected: true, readable: true, last4: '9012' }),
+    },
+    { value: 'Exa key ending 9012', help: 'Saved locally, checked on first use.' },
+  ],
+  ['missing automatic', {}, { help: 'Add a key so bots can search the web.' }],
+];
+
+test.each(searchCases)('Tools web search summary: %s', (_name, overrides, expected) => {
+  expect(searchStatus(searchSettings(overrides))).toEqual(expected);
 });
