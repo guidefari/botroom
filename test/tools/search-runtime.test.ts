@@ -512,7 +512,11 @@ test('policy denials, missing callbacks, and corrupt preferences fail closed wit
   assert.equal(h.homeCalls.length, 0);
 
   writeSearchPreference(h.db, 'owner', null);
-  const recovered = await h.search.search('owner', { query: 'automatic recovered' });
+  const recovered = await h.search.search(
+    'owner',
+    { query: 'automatic recovered' },
+    h.allowScope().scope,
+  );
   assert.equal(recovered.status, 'ok');
   assert.equal(h.calls.length, 1);
   assert.equal(h.hostExaCalls.length, 1);

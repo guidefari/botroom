@@ -1,4 +1,6 @@
+import { Match } from 'effect';
 import { WebSearch } from './web-search.ts';
+import { changedSearchPlan, recordSearchProviderUse } from './search-plan-scope.ts';
 import {
   LIMITS,
   UNTRUSTED_NOTE,
@@ -58,6 +60,9 @@ export class HomeBackedSearch extends WebSearch {
   override view(account: string) {
     return searchSettings(this, account, Boolean(this.#exa));
   }
+  override plan(account: string) {
+    return this.routing.plan(account, Boolean(this.#exa));
+  }
 
   #recordRunCount(map: Map<string, number>, runKey: string | null): number {
     if (!runKey) return 0;
@@ -79,20 +84,49 @@ export class HomeBackedSearch extends WebSearch {
     scope.signal?.throwIfAborted();
     const checked = checkArgs(args);
     if (args?.source !== undefined || checked.problem) return super.search(account, args, scope);
-    const routed = await this.routing.searchExplicit(account, checked, scope);
-    if (routed !== null) return routed;
+    const prepared = this.routing.prepare(account, checked, scope, Boolean(this.#exa));
+    if ('refused' in prepared) return prepared.refused;
+    scope = prepared.scope;
+    const { plan } = prepared;
+    const automatic = Match.value(plan).pipe(
+      Match.when({ mode: 'automatic' }, (value) => value),
+      Match.when({ mode: 'explicit' }, () => null),
+      Match.exhaustive,
+    );
+    if (automatic === null) {
+      const routed = await this.routing.searchPlanned(account, checked, scope, plan);
+      if (routed !== null) return routed;
+      return changedSearchPlan(checked);
+    }
+    if (
+      automatic.order.some((provider) => provider === 'exa') &&
+      (!scope.authorizeProvider || !scope.recordProviderUse)
+    ) {
+      return changedSearchPlan(checked);
+    }
+    if (
+      automatic.hostExa &&
+      automatic.order.some((provider) => provider === 'tavily') &&
+      scope.authorizeProvider?.('tavily') === false
+    )
+      return changedSearchPlan(checked);
     const runKey = scope.rootRunId ?? scope.runId ?? null;
     const canTryExa =
       Boolean(this.#exa) &&
       (!runKey || (this.#runExaFailures.get(runKey) ?? 0) < MAX_RUN_HOME_FAILURES);
+    if (canTryExa && scope.authorizeProvider?.('exa') === false) return changedSearchPlan(checked);
     const exaPromise = canTryExa
-      ? this.#exa!.search(checked, scope.signal).catch((error) => {
-          scope.signal?.throwIfAborted();
-          return error ? null : null;
-        })
+      ? this.#exa!.search(checked, scope.signal, () => recordSearchProviderUse(scope, 'exa')).catch(
+          () => {
+            scope.signal?.throwIfAborted();
+            return null;
+          },
+        )
       : Promise.resolve(null);
     const [first, exaRaw] = await Promise.all([
-      this.searchDefault(account, checked, scope),
+      this.routing
+        .searchPlanned(account, checked, scope, plan)
+        .then((routed) => routed ?? this.searchDefault(account, checked, scope)),
       exaPromise,
     ]);
     scope.signal?.throwIfAborted();
@@ -166,6 +200,7 @@ export class HomeBackedSearch extends WebSearch {
     if (runKey && (this.#runHomeEmpty.get(runKey) ?? 0) >= MAX_RUN_HOME_EMPTY) {
       return emptyOutcome(true);
     }
+    if (scope.validateSearchPlan?.() === false) return changedSearchPlan(checked);
     const raw = await this.#home.search(checked, scope.signal);
     scope.signal?.throwIfAborted();
     if (!raw) {
@@ -187,7 +222,7 @@ export class HomeBackedSearch extends WebSearch {
       results,
       note: UNTRUSTED_NOTE,
       message: [
-        `Tavily could not search: ${String(first.message ?? first.status)} These results are from the home search engine.`,
+        `${first.provider === EXA_SEARCH ? 'Exa' : 'Tavily'} could not search: ${String(first.message ?? first.status)} These results are from the home search engine.`,
         ...(checked.freshness ? ['It does not filter by date, so check each date.'] : []),
       ].join(' '),
     };

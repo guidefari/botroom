@@ -261,6 +261,7 @@ export async function wireProviders(before: Before, late: Late) {
     homeFirecrawl(),
     exaSearchFromEnv(),
   );
+  policy.searchPlan = (account) => webSearch.plan(account);
   const jobSearch = new JobSearch({
     vault,
     credentials,

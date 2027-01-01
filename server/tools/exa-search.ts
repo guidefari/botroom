@@ -446,7 +446,11 @@ export class ExaSearch {
     this.#cache = new Lru(EXA_SEARCH_LIMITS.cacheEntries, EXA_SEARCH_LIMITS.cacheMs, now);
   }
 
-  async search(checked: CheckedQuery, signal?: AbortSignal): Promise<ProviderResult[] | null> {
+  async search(
+    checked: CheckedQuery,
+    signal?: AbortSignal,
+    beforeDispatch?: () => boolean,
+  ): Promise<ProviderResult[] | null> {
     signal?.throwIfAborted();
     const cacheKey = JSON.stringify([
       checked.query.toLowerCase(),
@@ -457,6 +461,7 @@ export class ExaSearch {
     const cached = this.#cache.get(cacheKey);
     if (cached) return cached;
 
+    if (beforeDispatch && !beforeDispatch()) return null;
     const outcome = await this.#transport.postSearch(this.#apiKey, checked, signal);
     if (!outcome.ok) {
       if (outcome.failure.kind === 'aborted') signal?.throwIfAborted();

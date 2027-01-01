@@ -35,7 +35,7 @@ const MODE_OPTIONS: readonly ModeOption[] = [
   {
     value: 'automatic',
     title: 'Automatic (default)',
-    description: 'Use Botroom’s default search behavior without automatic personal Exa opt-in.',
+    description: 'Use the available search providers for this account.',
   },
   {
     value: 'single',

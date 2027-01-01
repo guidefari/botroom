@@ -19,6 +19,7 @@ import { fenceSafe } from '../trust/index.ts';
 import { WebSearchError, searchSettings, saveSearchKey } from './web-search-settings.ts';
 import { executeTavilySearch } from './tavily-search.ts';
 import { createSearchRuntime, tavilyMeteredSpec, type SearchRuntime } from './search-runtime.ts';
+import * as SearchPlanScope from './search-plan-scope.ts';
 import { searchTreg, TREG } from './treg.ts';
 import { Lru, bounded } from './web-search-cache.ts';
 import {
@@ -164,8 +165,13 @@ export class WebSearch {
   view(account: string) {
     return searchSettings(this, account);
   }
+  plan(account: string) {
+    return this.routing.plan(account, false);
+  }
+
   hasKey(account: string) {
-    return !!this.credentials.forAccount(account, DEFAULT_SEARCH_PROVIDER).credential;
+    if (this.credentials.forAccount(account, DEFAULT_SEARCH_PROVIDER).credential) return true;
+    return this.routing.availability(account, false).exa.status === 'available';
   }
   async addKey(account: string, provider: unknown, key: unknown) {
     await saveSearchKey(this, account, provider, key);
@@ -225,7 +231,9 @@ export class WebSearch {
     let key: string | null | undefined;
     try {
       key = credential?.get() ?? null;
-    } catch {}
+    } catch {
+      key = undefined;
+    }
     if (key === undefined)
       return {
         status: 'no_key',
@@ -330,7 +338,9 @@ export class WebSearch {
       let token: string | null = null;
       try {
         token = this.keys.get(account, 'treg');
-      } catch {}
+      } catch {
+        token = null;
+      }
       if (!token)
         return {
           ...base,
@@ -356,9 +366,16 @@ export class WebSearch {
         };
       return { ...base, status: 'ok', results, note: UNTRUSTED_NOTE };
     }
-    const routed = await this.routing.searchExplicit(account, checked, scope);
+    const prepared = this.routing.prepare(account, checked, scope, false);
+    if ('refused' in prepared) return prepared.refused;
+    const routed = await this.routing.searchPlanned(
+      account,
+      checked,
+      prepared.scope,
+      prepared.plan,
+    );
     if (routed !== null) return routed;
-    return this.searchDefault(account, checked, scope);
+    return this.searchDefault(account, checked, prepared.scope);
   }
 
   protected async searchDefault(
@@ -375,6 +392,11 @@ export class WebSearch {
       tavilyMeteredSpec(spec),
       checked,
       async (key, hold) => {
+        if (!SearchPlanScope.recordSearchProviderUse(scope, 'tavily')) {
+          return {
+            error: { status: 'refused', reason: 'policy', message: 'Policy denied Tavily.' },
+          };
+        }
         const outcome = await this.call(spec, key, checked, hold, signal);
         return outcome;
       },

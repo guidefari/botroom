@@ -2,8 +2,10 @@ import { useState } from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { SearchRoutingSection } from '@/settings/web-search/SearchRoutingSection';
+import { exaSettings, searchSettings } from './fixtures';
 import {
   normalizeProviderOrder,
+  providerReadinessFromSettings,
   routingModeOf,
   type SearchProviderId,
   type SearchProviderReadinessMap,
@@ -45,6 +47,25 @@ function ControlledHarness({
 }
 
 describe('SearchRoutingSection', () => {
+  it('shows who supplies Exa when the shared Tavily key cannot be read', () => {
+    const providers = (hostConfigured: boolean) =>
+      providerReadinessFromSettings(
+        searchSettings({
+          usingHouseholdKey: true,
+          availability: { tavily: { status: 'unreadable' }, exa: { status: 'available' } },
+          exa: exaSettings({ connected: true, readable: true, hostConfigured }),
+        }),
+      );
+    const view = render(
+      <ControlledHarness initial={null} providers={providers(false)} onEmit={() => {}} />,
+    );
+    expect(screen.getByText('Automatic uses your Exa key.')).toBeTruthy();
+    view.rerender(
+      <ControlledHarness initial={null} providers={providers(true)} onEmit={() => {}} />,
+    );
+    expect(screen.getByText('Automatic uses the server’s Exa account.')).toBeTruthy();
+  });
+
   it('switches between automatic, single provider, priority fallback, and parallel blend with clear disclosures', () => {
     const emitted: (SearchRoutingPreference | null)[] = [];
     const { container } = render(
@@ -57,10 +78,8 @@ describe('SearchRoutingSection', () => {
     const blendRadio = screen.getByRole('radio', { name: /Blend results/ });
 
     expect(autoRadio.getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByText(/Automatic \(default\): uses Botroom’s existing default/)).toBeTruthy();
-    expect(
-      screen.getByText(/Your personal Exa key is saved \(checked on first search\)/),
-    ).toBeTruthy();
+    expect(screen.getByText('Automatic tries Tavily first, then Exa if needed.')).toBeTruthy();
+    expect(screen.getByText(/Exa uses a locally saved key/)).toBeTruthy();
     expect(container.textContent).not.toMatch(/[$€£]\s*\d/);
 
     fireEvent.click(autoRadio);

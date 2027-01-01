@@ -32,18 +32,22 @@ export function searchProviderStatus(data: SearchProviderItem): {
       };
     }
     const masked = safeLast4(data.last4) ?? '····';
+    const sharing =
+      data.householdCanUse === true
+        ? 'Your household can use it until they add their own.'
+        : 'Only your requests use it.';
     if (data.verification === 'first_use') {
       const note = data.verificationNote?.trim() || 'Saved locally, checked on first use.';
       const hostNote = hostConfigured ? ' Separate from the host-configured key.' : '';
       return {
         tone: 'attention',
         badge: 'Saved, unverified',
-        words: `Key ending ${masked}. ${note} Only your requests use it.${hostNote}`,
+        words: `Key ending ${masked}. ${note} ${sharing}${hostNote}`,
       };
     }
     return {
       tone: 'online',
-      words: `Key ending ${masked}. Only your requests use it.`,
+      words: `Key ending ${masked}. ${sharing}`,
     };
   }
   if (hostConfigured) {
@@ -56,10 +60,10 @@ export function searchProviderStatus(data: SearchProviderItem): {
   if (data.provider === 'exa') {
     return {
       tone: 'off',
-      words: 'Add a key to use this provider. Account keys are not shared with your household.',
+      words: 'Connect a key to use this provider. Account keys are not shared with your household.',
     };
   }
-  return { tone: 'off', words: 'Add a key to use this provider.' };
+  return { tone: 'off', words: 'Connect a key to use this provider.' };
 }
 
 export function searchSpend(budget: WebSearchSettings['budget']) {

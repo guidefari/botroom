@@ -17,7 +17,7 @@ import type {
 import type { Policy } from './policy.ts';
 import { markedRequest } from './request-labels.ts';
 import { decideOutboundPhoneCall } from './outbound-phone-decision.ts';
-import { decideSearchToolCall, isPublicWebSearch } from './search-route.ts';
+import { decideSearchToolCall, isPublicWebSearch, resolveSearchRoute } from './search-route.ts';
 import { toolSubject } from './tool-subject.ts';
 import { isConnectionWrite, toolCallLabels, toolCrossing, toolCallCopy } from './tool-sinks.ts';
 import type { Crossing } from './tool-sinks.ts';
@@ -213,9 +213,14 @@ export function decideToolCall(policy: Policy, request: ToolCallRequest) {
   }
   const publicBrowsing = name === 'cloud_action' && reach?.publicBrowsing === true;
   const publicSearch = isPublicWebSearch(name, args);
-  if (publicSearch) {
-    const decided = decideSearchToolCall(policy, request);
-    if (decided) return decided;
+  const searchRoute = publicSearch ? resolveSearchRoute(policy, account) : null;
+  if (searchRoute?.kind === 'corrupt') {
+    return { decision: 'deny', reason: searchRoute.reason, capabilityId: null };
+  }
+  if (searchRoute) {
+    const decided = decideSearchToolCall(policy, request, searchRoute);
+    if (decided)
+      return { ...decided, ...(searchRoute.key ? { searchPlanKey: searchRoute.key } : {}) };
   }
   let crossing = toolCrossing(name, args, {
     page,
@@ -281,6 +286,7 @@ export function decideToolCall(policy: Policy, request: ToolCallRequest) {
     {
       ...policy.decideCrossing(subject, crossing, principals, null, null),
       hosts: toolHosts(crossing),
+      ...(searchRoute?.key ? { searchPlanKey: searchRoute.key } : {}),
     },
     name,
     crossing,

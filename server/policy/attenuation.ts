@@ -10,6 +10,7 @@ export type AuthorityLevel = 'read' | 'draft' | 'act';
 type Vocabulary<Value> = Value[] & { includes(value: unknown): value is Value };
 type PolicyRead = Pick<Policy, 'rules' | 'revision' | 'decide' | 'capabilitiesFor'> & {
   readonly db?: Policy['db'];
+  readonly searchPlan?: Policy['searchPlan'];
 };
 export type DelegatingTurn = {
   runId: string;
@@ -102,7 +103,12 @@ export function attenuate(
       continue;
     }
     if (name === 'web_search') {
-      const decided = decideWebSearchAttenuation(view, parent.account, principals, policy.db);
+      const decided = decideWebSearchAttenuation(
+        view,
+        parent.account,
+        principals,
+        policy.searchPlan,
+      );
       if (decided !== 'deny') tools[name] = decided;
       continue;
     }

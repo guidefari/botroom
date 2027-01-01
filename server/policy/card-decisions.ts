@@ -194,7 +194,7 @@ export function decideCard(
     typeof payload.tool === 'string' &&
     isPublicWebSearch(payload.tool, payload.args)
   ) {
-    const route = resolveSearchRoute(policy.db, payload.account ?? account);
+    const route = resolveSearchRoute(policy, payload.account ?? account);
     if (
       route.kind === 'corrupt' ||
       searchCallKey(payload.args, route, payload.page ?? null) !== payload.exact

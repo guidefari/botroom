@@ -49,7 +49,7 @@ function noLongerAsked(policy: Policy, card: StoredCard, trustOf: Recheck['trust
   const account = payload.account ?? WORKSPACE_OWNER;
   const trust = trustOf(rootRunId);
   if (isPublicWebSearch(name, args)) {
-    const route = resolveSearchRoute(policy.db, account);
+    const route = resolveSearchRoute(policy, account);
     if (route.kind === 'corrupt') return false;
     if (route.kind === 'explicit') {
       const evaluated = evaluateExplicitSearchRoute(policy, {

@@ -174,7 +174,9 @@ test('no key: one request waits for a valid key, searches automatically on its o
 
   await page.goto(`${page.url().split('?')[0]}?settings=web-search`);
   await expect(
-    page.getByText(`Key ending ${KEY.slice(-4)}. Only your requests use it.`),
+    page.getByText(
+      `Key ending ${KEY.slice(-4)}. Your household can use it until they add their own.`,
+    ),
   ).toBeVisible();
   await expect(page.getByText('Spent on search')).toBeVisible();
   await nerdView(page, BASE, false);
