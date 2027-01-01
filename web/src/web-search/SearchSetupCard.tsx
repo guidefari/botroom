@@ -5,18 +5,47 @@ import { StorageNotice } from '@/forms';
 import { dismiss, useDismissed } from '@/lib';
 import { SearchKeyDisclosure, SearchKeyForm, SearchKeySteps } from './SearchKeyForm';
 import { readSearchReadiness } from './search-readiness';
-import { useWebSearchSettings } from './web-search-api';
+import { useWebSearchSettings, type WebSearchSettings } from './web-search-api';
 import { Button } from '@/components/ui/button';
 import { FieldError } from '@/components/ui/field';
 import { Card } from '@/components/ui/card';
 
-type Provider = 'tavily' | 'exa';
+type Readiness = ReturnType<typeof readSearchReadiness>;
+
+function setupGuidance(data: WebSearchSettings, { provider, outcome }: Readiness) {
+  const label = provider === 'exa' ? (data.exa?.label ?? 'Exa') : data.label;
+  if (outcome === 'unreadable') {
+    const household = provider === 'tavily' && data.usingHouseholdKey && !data.connected;
+    return {
+      title: 'Web search key can’t be read',
+      intro: household
+        ? `The household’s ${label} key can’t be read. Ask the household owner to replace it in Web search settings.`
+        : `Your saved ${label} key can’t be read. Replace it in Web search settings to search again.`,
+      replace: household ? null : label,
+    };
+  }
+  if (outcome === 'unavailable') {
+    const hostOnly = provider === 'exa' && data.exa?.hostConfigured && !data.exa.connected;
+    return {
+      title: 'Web search provider unavailable',
+      intro: hostOnly
+        ? `${label} is selected for web searches, but host-configured ${label} only applies to Automatic. Connect your own ${label} key or change your search routing in Web search settings.`
+        : `${label} is selected for web searches, but it isn’t set up.`,
+      replace: null,
+    };
+  }
+  return {
+    title: 'Web search needs a provider',
+    intro: 'Your account has no search provider yet. Choose a provider to connect:',
+    replace: null,
+  };
+}
 
 export function SearchSetupCard({ id, resumable = false }: { id: string; resumable?: boolean }) {
   const nav = useSettingsNavigation();
   const query = useWebSearchSettings();
-  const [selected, setSelected] = useState<Provider | null>(null);
-  const restoreFocus = useRef<Provider | null>(null);
+  const [selected, setSelected] = useState<Readiness['provider'] | null>(null);
+  const restoreFocus = useRef<Readiness['provider'] | null>(null);
   const dismissed = useDismissed();
   const data = query.data;
   if (dismissed.has(id)) return null;
@@ -47,8 +76,8 @@ export function SearchSetupCard({ id, resumable = false }: { id: string; resumab
       </Card>
     );
   }
-  const { provider, outcome, choices } = readSearchReadiness(data);
-  if (outcome === 'ready') {
+  const readiness = readSearchReadiness(data);
+  if (readiness.outcome === 'ready') {
     return (
       <div
         data-search-setup="ready"
@@ -61,32 +90,12 @@ export function SearchSetupCard({ id, resumable = false }: { id: string; resumab
       </div>
     );
   }
-  const exa = data.exa;
-  const choiceList = choices.flatMap((id) => {
-    const settings = id === 'exa' ? exa : data;
+  const { title, intro, replace } = setupGuidance(data, readiness);
+  const choiceList = readiness.choices.flatMap((id) => {
+    const settings = id === 'exa' ? data.exa : data;
     return settings ? [{ id, settings }] : [];
   });
-  const selectedChoice = choiceList.find((choice) => choice.id === selected) ?? null;
-  const label = provider === 'exa' ? (exa?.label ?? 'Exa') : data.label;
-  const household = provider === 'tavily' && data.usingHouseholdKey && !data.connected;
-  const hostOnly = provider === 'exa' && exa?.hostConfigured === true && !exa.connected;
-  let title = 'Web search needs a provider';
-  let intro = 'Your account has no search provider yet. Choose a provider to connect:';
-  if (outcome === 'unreadable') {
-    title = 'Web search key can’t be read';
-    intro = household
-      ? `The household’s ${label} key can’t be read. Ask the household owner to replace it in Web search settings.`
-      : `Your saved ${label} key can’t be read. Replace it in Web search settings to search again.`;
-  } else if (outcome === 'unavailable') {
-    title = 'Web search provider unavailable';
-    if (hostOnly) {
-      intro = `${label} is selected for web searches, but host-configured ${label} only applies to Automatic. Connect your own ${label} key or change your search routing in Web search settings.`;
-    } else {
-      intro = `${label} is selected for web searches, but it isn’t set up.`;
-    }
-  }
-  const replace = outcome === 'unreadable' && !household;
-  const resumeProvider = outcome === 'missing' || outcome === 'unavailable' ? provider : null;
+  const selectedChoice = choiceList.find((choice) => choice.id === selected);
   const cancel = () => {
     restoreFocus.current = selected;
     setSelected(null);
@@ -107,7 +116,7 @@ export function SearchSetupCard({ id, resumable = false }: { id: string; resumab
         <>
           <SearchKeySteps settings={selectedChoice.settings} />
           <SearchKeyDisclosure label={selectedChoice.settings.label} />
-          {resumable && data.storage && selectedChoice.id === resumeProvider && (
+          {resumable && data.storage && (
             <p className="text-sm leading-5 text-muted-foreground">
               After you add the key, Botroom resumes this request once if it is still eligible. You
               do not need to ask again.
@@ -153,7 +162,7 @@ export function SearchSetupCard({ id, resumable = false }: { id: string; resumab
               variant={replace || !choiceList.length ? 'default' : 'outline'}
               onClick={() => nav.open('web-search')}
             >
-              {replace ? `Replace ${label} key` : 'Web search settings'}
+              {replace ? `Replace ${replace} key` : 'Web search settings'}
             </Button>
             {notNow}
           </div>

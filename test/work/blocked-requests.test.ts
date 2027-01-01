@@ -138,3 +138,47 @@ test('Stop, changed access and the seven-day boundary prevent recovery even for 
       assert.equal(f.c.open(f.run.rootRunId), false);
     });
 });
+
+test('a search recovery cannot arm another key retry for the same root, including after restart', async (t) => {
+  for (const status of ['submitting', 'delivered'])
+    await t.test(status, async (t) => {
+      const f = fixture(t, {
+        submit: () => {
+          if (status === 'submitting') throw new Error('Admission interrupted.');
+        },
+      });
+      const target: BlockTarget = {
+        kind: 'search-key',
+        operation: 'web_search',
+        provider: 'tavily',
+      };
+      const id = f.blocked.watch('recovery-chat', f.run, target);
+      assert.ok(id);
+      assert.equal(
+        f.blocked.watch('recovery-chat', { id: 'later-slice', rootRunId: f.run.rootRunId }, target),
+        id,
+      );
+      f.state.cleared = true;
+      await f.c.tickExternal();
+      await f.restart();
+      assert.equal(
+        f.blocked.watch(
+          'recovery-chat',
+          { id: 'resumed-slice', rootRunId: f.run.rootRunId },
+          {
+            ...target,
+            provider: 'exa',
+          },
+        ),
+        null,
+      );
+      assert.equal(
+        f.store.db
+          .prepare(
+            "SELECT COUNT(*) AS n FROM blocked_requests WHERE json_extract(target,'$.kind')='search-key'",
+          )
+          .get()?.n,
+        1,
+      );
+    });
+});

@@ -1,4 +1,5 @@
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
+import { Exit } from 'effect';
 import { createDreamGenerator } from '../../memory/index.ts';
 import { WORKSPACE_OWNER } from '../../access/index.ts';
 import { searchProviderRoute, toolEffect } from '../../policy/index.ts';
@@ -96,6 +97,13 @@ export function wireDoctor(before: BackgroundInput, late: Late, extra: Extra) {
     event: (detail) => late.doctor.event(null, WORKSPACE_OWNER, 'connector_check', detail),
     ...doctorOptions.connectorChecks,
   });
+  before.webSearch.onKeySaved = async () => {
+    try {
+      await late.continuations.tickExternal();
+    } catch {
+      store.log(null, 'doctor', 'Could not check pending requests after saving a search key.');
+    }
+  };
   late.blockedRequests = new BlockedRequests(store, late.continuations, {
     capture: (chatId, run, target) => {
       if (!run || store.run(chatId)?.id !== run.id) return null;
@@ -121,31 +129,33 @@ export function wireDoctor(before: BackgroundInput, late: Late, extra: Extra) {
       )
         return false;
       if (target.kind === 'search-key') {
-        if (scheduleRuns.forTask(row.chatId)) return false;
-        const route = searchProviderRoute(target.provider);
-        if (!route) return false;
-        try {
-          if (
-            !before.webSearch.credentials.forAccount(row.account, route.provider).credential?.get()
-          )
-            return false;
-        } catch {
-          return false;
+        if (scheduleRuns.forTask(row.chatId) || !searchProviderRoute(target.provider)) return false;
+        const current = before.webSearch.plan(row.account);
+        if (Exit.isFailure(current)) return false;
+        const plan = current.value;
+        const providers = [...plan.order];
+        if (plan.hostExa) providers.push('exa');
+        if (!providers.length) return false;
+        if (plan.mode === 'explicit') {
+          const available = before.webSearch.routing.availability(row.account, false);
+          if (!providers.some((id) => available[id].status === 'available')) return false;
         }
-        return (
-          policy.decideSearchProvider({
-            provider: route.provider,
-            chatId: row.chatId,
-            botId: bot.id,
-            account: row.account,
-            principals: [...chat.lineage, bot.id],
-            rootRunId: row.rootRunId,
-            trust: {
-              labels: store.requestLabels(row.rootRunId),
-              untrusted: store.readUntrusted(row.rootRunId),
-              unattended: execution.trustOfRoot?.(row.rootRunId)?.unattended === true,
-            },
-          }).decision === 'allow'
+        const trust = {
+          labels: store.requestLabels(row.rootRunId),
+          untrusted: store.readUntrusted(row.rootRunId),
+          unattended: execution.trustOfRoot?.(row.rootRunId)?.unattended === true,
+        };
+        return providers.every(
+          (provider) =>
+            policy.decideSearchProvider({
+              provider,
+              chatId: row.chatId,
+              botId: bot.id,
+              account: row.account,
+              principals: [...chat.lineage, bot.id],
+              rootRunId: row.rootRunId,
+              trust,
+            }).decision === 'allow',
         );
       }
       if (target.kind === 'computer') {

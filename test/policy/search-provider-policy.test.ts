@@ -4,15 +4,14 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { Deferred, Effect } from 'effect';
 import { DatabaseSync } from 'node:sqlite';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { createModels } from '@earendil-works/pi-ai/models';
-import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
-import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream';
-import type { AssistantMessage, JsonObject } from '@earendil-works/pi-ai';
 import { Type } from 'typebox';
 import type { Static, TSchema } from 'typebox';
-import { Privacy } from '../../server/access/index.ts';
+import { Privacy, createAccess } from '../../server/access/index.ts';
+import { createHttpServer } from '../../server/entry/http-server.ts';
 import { Execution } from '../../server/execution/execution.ts';
 import { Policy, searchProviderRoute, toolCrossing } from '../../server/policy/index.ts';
 import type { SearchProviderDecisionRequest } from '../../server/policy/index.ts';
@@ -31,6 +30,7 @@ import type {
 } from '../../server/tools/web-search-query.ts';
 import { ProviderKeys } from '../../server/vault/provider-keys.ts';
 import type { TestContext } from 'node:test';
+import { scripted } from '../support/delegation-fixture.ts';
 
 const TEST_SECRET = 'test-secret-that-is-long-enough-1234';
 const TAVILY_KEY = 'tvly-dev-fixtureKey0123456789';
@@ -653,76 +653,71 @@ test('webSearchTool exposes synchronous SearchScope.authorizeProvider for router
   assert.equal(lastScope?.authorizeProvider?.('tavily'), false);
 });
 
-function scriptedSearchModels() {
-  const models = createModels();
-  models.setProvider(openaiProvider());
-  models.streamSimple = (model, context) => {
-    const user = String(
-      JSON.stringify(
-        context.messages.findLast(
-          (message) =>
-            message.role === 'user' &&
-            JSON.stringify(message.content).includes('Search the web for '),
-        )?.content,
-      ),
-    );
-    const answered = context.messages.at(-1)?.role === 'toolResult';
-    const query = /Search the web for ([^"\\]+)/.exec(user)?.[1];
-    const call: [string, JsonObject] | null = !answered && query ? ['web_search', { query }] : null;
-    const message: AssistantMessage & { stopReason: 'toolUse' | 'stop' } = {
-      role: 'assistant',
-      api: model.api,
-      provider: model.provider,
-      model: model.id,
-      content: call
-        ? [{ type: 'toolCall', id: randomUUID(), name: call[0], arguments: call[1] }]
-        : [{ type: 'text', text: 'Done.' }],
-      stopReason: call ? 'toolUse' : 'stop',
-      timestamp: Date.now(),
-      usage: {
-        input: 1,
-        output: 1,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 2,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
-    };
-    const stream = createAssistantMessageEventStream();
-    queueMicrotask(() => {
-      stream.push({ type: 'start', partial: message });
-      stream.push({ type: 'done', reason: message.stopReason, message });
-      stream.end(message);
-    });
-    return stream;
-  };
-  return models;
-}
-
-test('search-key continuation readiness matches only the watched provider, policy, and account', async (t) => {
+test('search-key recovery replans Automatic, respects explicit routes, current policy and account, and delivers once', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'botroom-search-policy-ready-'));
-  const fetchImpl: typeof globalThis.fetch = async (url, init = {}) => {
-    const path = new URL(String(url)).pathname;
-    const auth =
-      init.headers && !Array.isArray(init.headers) && !(init.headers instanceof Headers)
-        ? init.headers.authorization
-        : undefined;
-    if (auth !== `Bearer ${TAVILY_KEY}`) return new Response('{}', { status: 401 });
-    if (path === '/usage') return Response.json({ key: { usage: 0, limit: 1000 } });
+  let searches = 0;
+  let resumeSearch = Deferred.makeUnsafe<void>();
+  const fetchImpl: typeof globalThis.fetch = async (url) => {
+    assert.equal(new URL(String(url)).hostname, 'api.exa.ai');
+    searches++;
     return Response.json({
-      results: [{ url: 'https://example.com/ok', title: 'Ok', content: 'Snippet' }],
+      results: [{ url: 'https://example.com/exa', title: 'Exa result', text: 'Snippet' }],
     });
   };
   const runtime = await createRuntime(dir, {
-    models: scriptedSearchModels(),
+    models: scripted([], {
+      current: ({ step, input }) => {
+        if (step !== 0) return undefined;
+        if (input === 'delegate recovery')
+          return { tool: ['message_bot', { bot: 'PA', message: 'Search the web for delegated' }] };
+        return {
+          tool: ['web_search', { query: input.slice(0, 80) }],
+          wait: input.startsWith('The blocker for')
+            ? Effect.runPromise(Deferred.await(resumeSearch))
+            : undefined,
+        };
+      },
+    }),
     keySecret: TEST_SECRET,
     webSearch: { fetch: fetchImpl },
     modelChoices: [{ provider: 'openai', id: 'gpt-4.1', name: 'Scripted' }],
   });
+  const origin = 'http://localhost:4332';
+  const access = await createAccess({
+    path: join(dir, 'access.sqlite'),
+    origin,
+    secret: TEST_SECRET,
+    ownerLogin: 'owner@example.test',
+  });
+  const server = createHttpServer(runtime, { access, publicOrigin: origin, serveWeb: false });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const base = `http://127.0.0.1:${address.port}`;
   t.after(async () => {
+    Effect.runSync(Deferred.succeed(resumeSearch, undefined));
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    await access.close();
     await runtime.close();
     await rm(dir, { recursive: true, force: true });
   });
+  const registered = await fetch(`${base}/api/access/register`, {
+    method: 'POST',
+    headers: {
+      origin,
+      'content-type': 'application/json',
+      'tailscale-user-login': 'owner@example.test',
+    },
+    body: JSON.stringify({ name: 'Owner', password: 'synthetic-password-123456' }),
+  });
+  assert.equal(registered.status, 200);
+  const cookie = registered.headers
+    .getSetCookie()
+    .map((value) => value.split(';')[0])
+    .join('; ');
+  await registered.body?.cancel();
 
   const until = async (predicate: () => boolean) => {
     const end = Date.now() + 8_000;
@@ -731,12 +726,8 @@ test('search-key continuation readiness matches only the watched provider, polic
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
   };
-  const runsFor = (rootRunId: string) => {
-    const row = runtime.store.db
-      .prepare('SELECT COUNT(*) AS n FROM runs WHERE rootRunId=?')
-      .get(rootRunId);
-    return row && typeof row.n === 'number' ? row.n : 0;
-  };
+  const runsFor = (rootRunId: string) =>
+    runtime.store.db.prepare('SELECT COUNT(*) AS n FROM runs WHERE rootRunId=?').get(rootRunId)?.n;
   const submitMissing = async (name: string) => {
     const bot = runtime.createBot({
       name,
@@ -756,54 +747,165 @@ test('search-key continuation readiness matches only the watched provider, polic
     return { bot, chat, root };
   };
 
-  const exaBlocked = await submitMissing('exa-route');
-  const tavilyBlocked = await submitMissing('tavily-route');
-  runtime.store.db
-    .prepare('UPDATE blocked_requests SET target=? WHERE chatId=?')
-    .run(
-      JSON.stringify({ kind: 'search-key', operation: 'web_search', provider: 'exa' }),
-      exaBlocked.chat.id,
-    );
-
-  runtime.webSearch.keys.set('account:other', 'exa', EXA_KEY);
-  await runtime.webSearch.addKey('owner', 'tavily', TAVILY_KEY);
-  runtime.wakeContinuations();
-  await until(
-    () =>
-      runsFor(tavilyBlocked.root.id) === 2 &&
-      runtime.store.latestRun(tavilyBlocked.chat.id)?.status === 'completed',
-  );
-  assert.equal(runsFor(exaBlocked.root.id), 1);
-
-  runtime.webSearch.keys.remove('owner', 'tavily');
-  const tavilyWaiting = await submitMissing('tavily-only');
+  const blocked = await submitMissing('automatic-recovery');
+  await runtime.webSearch.addKey('account:other', 'exa', EXA_KEY);
+  assert.equal(runsFor(blocked.root.id), 1, 'another account cannot release the request');
+  writeSearchPreference(runtime.store.db, 'owner', { strategy: 'priority', order: ['tavily'] });
+  const keySave = new Request(`${base}/api/v1/web-search/key`, {
+    method: 'POST',
+    headers: { origin, cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ provider: 'exa', key: EXA_KEY }),
+  });
+  const saved = await fetch(keySave.clone());
+  assert.equal(saved.status, 200);
+  await saved.body?.cancel();
+  assert.equal(runsFor(blocked.root.id), 1, 'explicit Tavily excludes connected personal Exa');
+  writeSearchPreference(runtime.store.db, 'owner', null);
   const denyExa = runtime.policy.save({
     rule: {
       scope: 'bot',
-      botId: exaBlocked.bot.id,
+      botId: blocked.bot.id,
       action: 'web_read',
       decision: 'deny',
       resource: 'exa',
     },
     expectedRevision: runtime.policy.revision,
   });
-  runtime.webSearch.keys.set('owner', 'exa', EXA_KEY);
-  runtime.wakeContinuations();
-  await new Promise((resolve) => setTimeout(resolve, 200));
-  assert.equal(runsFor(exaBlocked.root.id), 1);
-  assert.equal(runsFor(tavilyWaiting.root.id), 1);
+  await runtime.webSearch.addKey('owner', 'exa', EXA_KEY);
+  assert.equal(
+    runsFor(blocked.root.id),
+    1,
+    'a newly connected provider still needs current permission',
+  );
+  assert.equal(runtime.store.db.prepare('SELECT COUNT(*) AS n FROM capability_usage').get()?.n, 0);
+  for (const { id, expiry } of [
+    { id: 'expired-search-grant', expiry: Date.now() - 1 },
+    { id: 'live-search-grant', expiry: Date.now() + 60_000 },
+  ]) {
+    runtime.store.db.prepare('INSERT INTO capabilities VALUES (?,?,?,?,?,?,?,?,?,?,NULL)').run(
+      id,
+      'owner',
+      blocked.bot.id,
+      'net.read',
+      JSON.stringify({
+        hosts: ['api.exa.ai'],
+        methods: ['POST'],
+        pathPrefix: '/search',
+        allowQuery: true,
+      }),
+      'private',
+      Date.now() - 1000,
+      expiry,
+      null,
+      'owner',
+    );
+  }
 
   runtime.policy.revoke({
     id: denyExa.savedRuleId,
     expectedRevision: runtime.policy.revision,
   });
-  runtime.wakeContinuations();
+  const resumed = await fetch(keySave.clone());
+  assert.equal(resumed.status, 200);
+  await resumed.body?.cancel();
+  assert.equal(
+    runtime.store.db.prepare('SELECT COUNT(*) AS n FROM capability_usage').get()?.n,
+    0,
+    'readiness consumes no grant',
+  );
+  assert.equal(searches, 0);
+  Effect.runSync(Deferred.succeed(resumeSearch, undefined));
   await until(
     () =>
-      runsFor(exaBlocked.root.id) === 2 &&
-      runtime.store.latestRun(exaBlocked.chat.id)?.status === 'completed',
+      runsFor(blocked.root.id) === 2 &&
+      runtime.store.latestRun(blocked.chat.id)?.status === 'completed',
   );
-  assert.equal(runsFor(tavilyWaiting.root.id), 1);
+  await Promise.all([
+    runtime.webSearch.addKey('owner', 'exa', EXA_KEY),
+    runtime.webSearch.addKey('owner', 'exa', EXA_KEY),
+  ]);
+  assert.equal(runsFor(blocked.root.id), 2);
+  const results = (await runtime.transcript(blocked.chat.id)).entries
+    .flatMap((entry) => entry.model ?? [])
+    .filter((message) => message.role === 'toolResult');
+  assert.match(JSON.stringify(results.at(-1)), /example.com\/exa/);
+  assert.equal(searches, 1);
+  assert.deepEqual(
+    runtime.store.db
+      .prepare('SELECT capabilityId,host,method FROM capability_usage')
+      .all()
+      .map((row) => ({ ...row })),
+    [{ capabilityId: 'live-search-grant', host: 'api.exa.ai', method: 'POST' }],
+  );
+
+  runtime.webSearch.keys.remove('owner', 'exa');
+  const reblocked = await submitMissing('lost-key-during-recovery');
+  resumeSearch = Deferred.makeUnsafe<void>();
+  await runtime.webSearch.addKey('owner', 'exa', EXA_KEY);
+  runtime.webSearch.keys.remove('owner', 'exa');
+  Effect.runSync(Deferred.succeed(resumeSearch, undefined));
+  await until(
+    () =>
+      runsFor(reblocked.root.id) === 2 &&
+      runtime.store.latestRun(reblocked.chat.id)?.status === 'completed',
+  );
+  assert.equal(
+    runtime.store.db
+      .prepare('SELECT COUNT(*) AS n FROM blocked_requests WHERE rootRunId=?')
+      .get(reblocked.root.id)?.n,
+    1,
+    'a key lost before dispatch does not create a second recovery watch',
+  );
+  await runtime.webSearch.addKey('owner', 'exa', EXA_KEY);
+  assert.equal(
+    runsFor(reblocked.root.id),
+    2,
+    'later key saves cannot retry a recovered request again',
+  );
+  assert.equal(searches, 1);
+
+  runtime.webSearch.keys.remove('owner', 'exa');
+  const expired = await submitMissing('expired-recovery');
+  runtime.store.db
+    .prepare('UPDATE action_continuations SET deadline=? WHERE rootRunId=?')
+    .run(Date.now() - 1, expired.root.id);
+  const stopped = await submitMissing('stopped-recovery');
+  await runtime.stop(stopped.chat.id);
+  const lead = runtime.createBot({ name: 'BusinessBot', provider: 'openai', model: 'gpt-4.1' });
+  const pa = runtime.createBot({ name: 'PA', provider: 'openai', model: 'gpt-4.1' });
+  const desk = await runtime.desks.ensure(lead.id, 'owner');
+  runtime.policy.save({
+    rule: { scope: 'bot', botId: lead.id, action: 'web_read', resource: 'exa', decision: 'deny' },
+    expectedRevision: runtime.policy.revision,
+  });
+  await runtime.submit(desk.id, 'delegate recovery', randomUUID(), null, {
+    source: 'owner',
+    words: 'person',
+    account: 'owner',
+  });
+  await until(() => runtime.store.latestRun(desk.id)?.status === 'completed');
+  const child = runtime.store
+    .chats()
+    .find((chat) => chat.parentId === desk.id && chat.botId === pa.id);
+  assert.ok(child, 'the request reached the real delegated PA seam');
+  const childRuns = runtime.store.db
+    .prepare('SELECT COUNT(*) AS n FROM runs WHERE chatId=?')
+    .get(child.id)?.n;
+  assert.equal(
+    runtime.store.db
+      .prepare('SELECT COUNT(*) AS n FROM blocked_requests WHERE chatId=?')
+      .get(child.id)?.n,
+    0,
+    'delegated work must not acquire an owner-only recovery',
+  );
+  await runtime.webSearch.addKey('owner', 'exa', EXA_KEY);
+  assert.equal(runsFor(expired.root.id), 1);
+  assert.equal(runsFor(stopped.root.id), 1);
+  assert.equal(
+    runtime.store.db.prepare('SELECT COUNT(*) AS n FROM runs WHERE chatId=?').get(child.id)?.n,
+    childRuns,
+  );
+  assert.equal(searches, 1, 'connecting Exa does not bypass expiry, Stop, or delegation');
 
   const tregOutcome = await runtime.webSearch.search('owner', {
     source: 'reddit',

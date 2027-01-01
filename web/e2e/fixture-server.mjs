@@ -971,6 +971,18 @@ if (process.env.FIXTURE_WEBSEARCH === '1') {
   ];
   options.webSearch = {
     fetch: async (url, init = {}) => {
+      if (new URL(url).hostname === 'api.exa.ai') {
+        if (new Headers(init.headers).get('x-api-key') !== 'exa-fixture-search-9012')
+          return new Response(null, { status: 401 });
+        searchCalls++;
+        return Response.json({
+          results: results.map(({ url, title, content }) => ({
+            url,
+            title,
+            highlights: [content],
+          })),
+        });
+      }
       const key = init.headers?.authorization?.replace(/^Bearer /, '') ?? '';
       if (!key.startsWith('tvly-fixture'))
         return new Response('{"detail":{"error":"Unauthorized"}}', { status: 401 });

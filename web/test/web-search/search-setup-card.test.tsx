@@ -92,7 +92,7 @@ test.each(readyCases)(
 );
 
 test('Automatic offers both provider choices and reveals form, steps and disclosure only after a choice', async () => {
-  const view = await renderCard(searchSettings(), { id: 'automatic-choices' });
+  const view = await renderCard(searchSettings(), { id: 'automatic-choices', resumable: true });
   const connectExa = await screen.findByRole('button', { name: 'Connect Exa' });
   expect(screen.getByRole('button', { name: 'Connect Tavily' })).toBeTruthy();
   expect(screen.queryByText(/When your bots use/)).toBeNull();
@@ -102,6 +102,7 @@ test('Automatic offers both provider choices and reveals form, steps and disclos
   fireEvent.click(connectExa);
   const exaInput = await screen.findByLabelText('Exa API key');
   expect(document.activeElement).toBe(exaInput);
+  expect(screen.getByText(/After you add the key, Botroom resumes this request once/)).toBeTruthy();
   expect(
     screen.getByText(
       'When your bots use Exa, Exa receives the search query and bills your account according to your plan.',
