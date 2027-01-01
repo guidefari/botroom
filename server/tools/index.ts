@@ -26,6 +26,10 @@ export {
   writeSearchPreference,
 } from './search-preferences.ts';
 export type { SearchRoutingPreferenceValue } from './search-preferences.ts';
+export { SearchConfigurationError, legacySearchPlanReader } from './search-configuration.ts';
+export type { SearchPlanReader } from './search-configuration.ts';
+export { resolveSearchPlan, searchPlanKey } from './search-plan.ts';
+export type { SearchPlan } from './search-plan.ts';
 export { everydayTools } from './tools.ts';
 export {
   ROUTINE_SCRIPT_LIMITS,

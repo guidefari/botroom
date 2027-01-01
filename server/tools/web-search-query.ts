@@ -131,4 +131,6 @@ export type SearchScope = {
   signal?: AbortSignal;
   authorizeProvider?: (provider: 'exa' | 'tavily') => boolean;
   recordProviderUse?: (provider: 'exa' | 'tavily') => boolean;
+  searchPlanKey?: string;
+  validateSearchPlan?: () => boolean;
 };

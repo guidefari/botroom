@@ -93,7 +93,7 @@ function workspaceForAccount(context: string) {
 }
 
 describe('WebSearchSection integration', () => {
-  it('saves, replaces, and removes a personal Exa key with honest first-use copy, redaction, and no automatic Exa opt-in', async () => {
+  it('saves, replaces, and removes a personal Exa key while showing Automatic fallback and first-use verification', async () => {
     let state = searchPayload();
     const { posts } = stubFetch(
       v1Only((path, body) => {
@@ -144,11 +144,7 @@ describe('WebSearchSection integration', () => {
     expect(
       screen.getByRole('radio', { name: /Automatic \(default\)/ }).getAttribute('aria-checked'),
     ).toBe('true');
-    expect(
-      screen.getByText(
-        /Your personal Exa key is saved \(checked on first search\), and Automatic does not opt into it/,
-      ),
-    ).toBeTruthy();
+    expect(screen.getByText('Automatic tries Tavily first, then Exa if needed.')).toBeTruthy();
     expect(posts().filter((call) => call.path === '/api/v1/web-search/routing')).toEqual([]);
     expect(container.textContent).not.toContain('exa_regular_key_9012');
 

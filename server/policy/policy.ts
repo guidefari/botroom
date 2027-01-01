@@ -1,4 +1,6 @@
 import type { GoalLive } from './goal-cards.ts';
+import type { SearchPlanReader } from '../tools/index.ts';
+import { legacySearchPlanReader } from '../tools/index.ts';
 import {
   decideComputerRun,
   decideNativeAction,
@@ -76,6 +78,7 @@ export class Policy {
   declare homeHost: ((account: string) => string | null | undefined) | null;
   declare connectedReadTool: ((account: string, host: string) => string | null | undefined) | null;
   declare ownAddresses: ((account: string) => string[]) | null;
+  declare searchPlan: SearchPlanReader;
   declare preAuthorizedShell: ((job: PolicyJob) => boolean) | null;
   declare owns?: (account: string, botId: string | undefined) => boolean;
   declare reviewedPublicBrief?: (check: PublicBriefCheck) => unknown;
@@ -100,6 +103,7 @@ export class Policy {
   ) {
     this.store = store;
     this.db = store.db;
+    this.searchPlan = legacySearchPlanReader(this.db);
     this.changed = changed;
     createGrantTables(this.db);
     this.approvalWindowMs = approvalWindowMs;

@@ -7,8 +7,11 @@ import { ExaProvider } from './exa-provider.ts';
 import type { ExaProviderError } from './exa-provider.ts';
 import { EXA_SEARCH } from './exa-search.ts';
 import { SearchConfiguration, searchConfigurationLayer } from './search-configuration.ts';
+import type { SearchConfigurationError } from './search-configuration.ts';
+import { prepareSearchPlan } from './search-plan-scope.ts';
 import type { SearchAvailabilityValue } from '../../contracts/index.ts';
 import type { Credentials } from '../vault/index.ts';
+import type { SearchPlan } from './search-plan.ts';
 import { DEFAULT_SEARCH_PROVIDER, searchProvider } from './search-registry.ts';
 import type { SearchProvider } from './search-registry.ts';
 import {
@@ -71,10 +74,21 @@ export interface SearchRuntimeHost {
 
 export interface SearchRuntime {
   availability(account: string, hostExaConfigured: boolean): SearchAvailabilityValue;
-  searchExplicit(
+  plan(
+    account: string,
+    hostExaConfigured: boolean,
+  ): Exit.Exit<SearchPlan, SearchConfigurationError>;
+  prepare(
     account: string,
     checked: CheckedQuery,
     scope: SearchScope,
+    hostExa: boolean,
+  ): { plan: SearchPlan; scope: SearchScope } | { refused: SearchOutcome };
+  searchPlanned(
+    account: string,
+    checked: CheckedQuery,
+    scope: SearchScope,
+    plan: SearchPlan,
   ): Promise<SearchOutcome | null>;
 }
 
@@ -139,26 +153,6 @@ function mapExaError(error: ExaProviderError): MeteredProviderCallOutcome {
     Match.exhaustive,
   );
 }
-
-const runExplicitSearch = Effect.fn('SearchRuntime.searchExplicit')(function* (
-  request: PublicSearchRequest,
-) {
-  const routing = yield* SearchRouting;
-  return yield* routing.search(request);
-});
-
-const readAvailability = Effect.fn('SearchRuntime.availability')(function* (
-  account: string,
-  hostExaConfigured: boolean,
-) {
-  const configuration = yield* SearchConfiguration;
-  return yield* configuration.availability(account, hostExaConfigured);
-});
-
-const readPreference = Effect.fn('SearchRuntime.preference')(function* (account: string) {
-  const configuration = yield* SearchConfiguration;
-  return yield* configuration.preference(account);
-});
 
 const runMeteredProvider = Effect.fn('SearchRuntime.queryProvider')(function* (
   host: SearchRuntimeHost,
@@ -292,7 +286,10 @@ function mapRoutedSuccess(query: string, routed: RoutedSearchResult): SearchOutc
   );
 }
 
-function mapRoutingFailure(query: string, error: SearchRoutingError): SearchOutcome {
+function mapRoutingFailure(
+  query: string,
+  error: SearchRoutingError | SearchConfigurationError,
+): SearchOutcome {
   return Match.value(error).pipe(
     Match.tag('SearchDeniedError', (denied): SearchOutcome =>
       Match.value(denied.reason).pipe(
@@ -340,6 +337,12 @@ function mapRoutingFailure(query: string, error: SearchRoutingError): SearchOutc
       query,
       reason: CORRUPT_SEARCH_PREFERENCE_CODE,
       message: CORRUPT_PREFERENCE_MESSAGE,
+    })),
+    Match.tag('SearchConfigurationError', (failed): SearchOutcome => ({
+      status: 'refused',
+      query,
+      reason: failed.code,
+      message: failed.message,
     })),
     Match.exhaustive,
   );
@@ -424,37 +427,62 @@ export function createSearchRuntime(host: SearchRuntimeHost): SearchRuntime {
 
   return {
     availability(account, hostExaConfigured) {
-      return runtime.runSync(readAvailability(account, hostExaConfigured));
+      return runtime.runSync(
+        Effect.flatMap(SearchConfiguration, (configuration) =>
+          configuration.availability(account, hostExaConfigured),
+        ),
+      );
     },
-    async searchExplicit(
-      account: string,
-      checked: CheckedQuery,
-      scope: SearchScope,
-    ): Promise<SearchOutcome | null> {
+    plan(account, hostExaConfigured) {
+      return runtime.runSyncExit(
+        Effect.flatMap(SearchConfiguration, (configuration) =>
+          configuration.plan(account, hostExaConfigured),
+        ),
+      );
+    },
+    prepare(account, checked, scope, hostExa) {
+      const exit = runtime.runSyncExit(prepareSearchPlan(account, scope, hostExa));
+      if (Exit.isSuccess(exit)) {
+        const { plan, validate } = exit.value;
+        const validateSearchPlan = () => Exit.isSuccess(runtime.runSyncExit(validate));
+        const bound: SearchScope = { ...scope, validateSearchPlan };
+        const record = scope.recordProviderUse;
+        if (record)
+          bound.recordProviderUse = (provider) => record(provider) && validateSearchPlan();
+        return { plan, scope: bound };
+      }
+      const failure = Cause.findErrorOption(exit.cause);
+      if (failure._tag === 'None') throw Cause.squash(exit.cause);
+      return {
+        refused: mapRoutingFailure(fenceSafe(checked.query, LIMITS.queryChars), failure.value),
+      };
+    },
+    async searchPlanned(account, checked, scope, plan) {
       scope.signal?.throwIfAborted();
       const query = fenceSafe(checked.query, LIMITS.queryChars);
-      const preferenceExit = runtime.runSyncExit(readPreference(account));
-      if (Exit.isFailure(preferenceExit)) {
-        const failure = Cause.findErrorOption(preferenceExit.cause);
-        if (failure._tag === 'None') throw Cause.squash(preferenceExit.cause);
-        return {
-          status: 'refused',
-          query,
-          reason: failure.value.code,
-          message: failure.value.message,
-        };
-      }
-      const preference = preferenceExit.value;
+      const preference = Match.value(plan).pipe(
+        Match.when({ mode: 'explicit' }, (value) => ({
+          strategy: value.strategy,
+          order: value.order,
+        })),
+        Match.when({ mode: 'automatic' }, (value): PublicSearchRequest['preference'] | null => {
+          if (!value.order.some((provider) => provider === EXA_SEARCH)) return null;
+          return { strategy: value.strategy, order: value.order };
+        }),
+        Match.exhaustive,
+      );
       if (preference === null) return null;
 
       const exit = await runtime.runPromiseExit(
-        runExplicitSearch({
-          account,
-          query: checked,
-          preference,
-          scope,
-          listResults: host.listResults.bind(host),
-        }),
+        Effect.flatMap(SearchRouting, (routing) =>
+          routing.search({
+            account,
+            query: checked,
+            preference,
+            scope,
+            listResults: host.listResults.bind(host),
+          }),
+        ),
       );
       if (Exit.isSuccess(exit)) return mapRoutedSuccess(query, exit.value);
       if (Cause.hasInterruptsOnly(exit.cause)) {

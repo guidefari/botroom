@@ -11,6 +11,7 @@ type SearchToolCapture = {
   run: { id: string; rootRunId: string; chatId: string; deadline: number };
   taskId: string;
   crossing?: {
+    searchPlanKey?: string;
     cardId?: string;
     capabilityId?: string | null;
     hosts?: string[];
@@ -31,6 +32,7 @@ export type ToolChildAuthority =
   | null
   | undefined;
 export type SearchProviderDecisionInput = {
+  searchPlanKey?: string;
   provider: 'exa' | 'tavily';
   chatId: string;
   botId: string;
@@ -159,6 +161,9 @@ export function webSearchTool<Tool>({
           return (
             policy.decideSearchProvider({
               provider,
+              ...(capture.crossing?.searchPlanKey
+                ? { searchPlanKey: capture.crossing.searchPlanKey }
+                : {}),
               chatId: chat.id,
               botId: bot.id,
               account,
@@ -170,9 +175,8 @@ export function webSearchTool<Tool>({
               rootRunId: capture.run.rootRunId,
               ...(grants ? { grants } : {}),
               ...(capture.crossing?.cardId ? { cardId: capture.crossing.cardId } : {}),
-              ...(recordUsage
-                ? { recordUsage: true, recordedCrossing: capture.crossing ?? null }
-                : {}),
+              recordUsage,
+              recordedCrossing: capture.crossing ?? null,
             }).decision === 'allow'
           );
         } catch {
@@ -185,6 +189,9 @@ export function webSearchTool<Tool>({
         botId: bot.id,
         chatId: chat.id,
         signal: context.abortSignal,
+        ...(capture.crossing?.searchPlanKey
+          ? { searchPlanKey: capture.crossing.searchPlanKey }
+          : {}),
         authorizeProvider: (provider) => checkProvider(provider, false),
         recordProviderUse: (provider) => {
           const allowed = checkProvider(provider, !consumedProviders.has(provider));

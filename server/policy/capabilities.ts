@@ -272,7 +272,7 @@ export function liveToolOffer(policy: Policy, card: PolicyCard, account: string)
   };
   const write = isConnectionWrite(payload.tool);
   const searchRoute = isPublicWebSearch(payload.tool, payload.args)
-    ? resolveSearchRoute(policy.db, account)
+    ? resolveSearchRoute(policy, account)
     : null;
   if (searchRoute?.kind === 'corrupt') throw new Error('This grant is no longer offered.');
   const expectedExact = searchRoute

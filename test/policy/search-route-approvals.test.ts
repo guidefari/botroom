@@ -630,8 +630,9 @@ test('settleUnneededCards respects per-provider denies, explicit routes, generic
   assert.equal(h.policy.card(blockedCorrupt.id)?.status, 'pending');
 });
 
-test('through tool-wrapper-execute: Tavily deny does not block explicit Exa-only while blocking automatic and Tavily-only searches', async (t) => {
+test('through tool-wrapper-execute: Tavily deny permits connected Automatic and explicit Exa-only but blocks missing-key Automatic and Tavily-only searches', async (t) => {
   const results: string[] = [];
+  const providerCalls: string[] = [];
   const models = createModels();
   models.setProvider(openaiProvider());
   models.streamSimple = (model, context) => {
@@ -684,13 +685,15 @@ test('through tool-wrapper-execute: Tavily deny does not block explicit Exa-only
     modelChoices: [{ provider: 'openai', id: 'gpt-4.1', name: 'Scripted' }],
     keySecret: 'test-secret-that-is-long-enough-1234',
     webSearch: {
-      fetch: async () =>
-        new Response(
+      fetch: async (input) => {
+        providerCalls.push(String(input));
+        return new Response(
           JSON.stringify({
             results: [{ title: 'Market', url: 'https://example.com/market', content: 'Open' }],
           }),
           { status: 200, headers: { 'content-type': 'application/json' } },
-        ),
+        );
+      },
     },
   });
   t.after(async () => {
@@ -712,7 +715,7 @@ test('through tool-wrapper-execute: Tavily deny does not block explicit Exa-only
     return results[0] ?? '';
   };
 
-  runtime.policy.save({
+  const deniedTavily = runtime.policy.save({
     rule: { scope: 'global', action: 'web_read', resource: 'tavily', decision: 'deny' },
     expectedRevision: runtime.policy.revision,
   });
@@ -720,6 +723,11 @@ test('through tool-wrapper-execute: Tavily deny does not block explicit Exa-only
   const autoDenied = await runSearch();
   assert.match(autoDenied, /Policy deny/);
   assert.match(autoDenied, /api\.tavily\.com/);
+  runtime.webSearch.keys.set('owner', 'exa', 'exa-dev-automaticRuntimeFixture0123456789');
+  const automaticExa = await runSearch();
+  assert.doesNotMatch(automaticExa, /Policy deny/);
+  assert.match(automaticExa, /Market/);
+  assert.deepEqual(providerCalls, ['https://api.exa.ai/search']);
 
   writeSearchPreference(runtime.store.db, 'owner', { strategy: 'priority', order: ['exa'] });
   const exaAllowed = await runSearch();
@@ -729,4 +737,41 @@ test('through tool-wrapper-execute: Tavily deny does not block explicit Exa-only
   const tavilyDenied = await runSearch();
   assert.match(tavilyDenied, /Policy deny/);
   assert.match(tavilyDenied, /api\.tavily\.com/);
+  runtime.policy.revoke({
+    id: deniedTavily.savedRuleId,
+    expectedRevision: runtime.policy.revision,
+  });
+  runtime.webSearch.keys.remove('owner', 'exa');
+  runtime.webSearch.keys.set('owner', 'tavily', 'tvly-dev-legacyRuntimeFixture0123456789');
+  writeSearchPreference(runtime.store.db, 'owner', null);
+  for (const method of ['GET', 'POST']) {
+    runtime.store.db
+      .prepare('INSERT INTO capabilities VALUES (?,?,?,?,?,?,?,?,?,?,NULL)')
+      .run(
+        `runtime-${method}`,
+        'owner',
+        bot.id,
+        'net.read',
+        JSON.stringify({ hosts: ['api.tavily.com'], methods: [method], allowQuery: true }),
+        'private',
+        Date.now(),
+        Date.now() + 60_000,
+        null,
+        'owner',
+      );
+  }
+  assert.match(await runSearch(), /Market/);
+  assert.deepEqual(providerCalls, ['https://api.exa.ai/search', 'https://api.tavily.com/search']);
+  assert.equal(
+    runtime.store.db
+      .prepare('SELECT COUNT(*) AS n FROM capability_usage WHERE capabilityId=?')
+      .get('runtime-GET')?.n,
+    1,
+  );
+  assert.equal(
+    runtime.store.db
+      .prepare('SELECT COUNT(*) AS n FROM capability_usage WHERE capabilityId=?')
+      .get('runtime-POST')?.n,
+    0,
+  );
 });

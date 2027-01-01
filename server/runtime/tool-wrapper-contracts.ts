@@ -56,6 +56,7 @@ export type ToolFactory = <Args>(
   effect?: { kind: 'pure_local_read' },
 ) => ToolRegistration;
 export type ToolCrossing = {
+  searchPlanKey?: string;
   decision: string;
   reason?: string;
   destination?: string | string[] | null;

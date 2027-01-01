@@ -1,4 +1,5 @@
 import { WORKSPACE_OWNER } from '../access/index.ts';
+import { resolveSearchRoute, searchCallKey } from './search-route.ts';
 import {
   DEFAULT_SEARCH_PROVIDER,
   EXA_API_BASE,
@@ -20,6 +21,7 @@ export type SearchProviderRoute = {
 };
 
 export type SearchProviderDecisionRequest = {
+  readonly searchPlanKey?: string;
   readonly provider: unknown;
   readonly chatId: string;
   readonly botId: string;
@@ -63,6 +65,7 @@ function appliedCardCovers(
   account: string,
   rootRunId: string | null,
   hostname: string,
+  current: ReturnType<typeof resolveSearchRoute>,
 ): boolean {
   if (!request.cardId || !rootRunId) return false;
   const card = policy.card(request.cardId);
@@ -75,6 +78,11 @@ function appliedCardCovers(
   )
     return false;
   const { payload } = card;
+  if (
+    current.kind === 'corrupt' ||
+    searchCallKey(payload.args, current, payload.page ?? null) !== payload.exact
+  )
+    return false;
   return (
     payload.kind === 'tool' &&
     payload.tool === 'web_search' &&
@@ -100,6 +108,19 @@ export function decideSearchProvider(
     };
   }
   const principals = [...request.principals];
+  const account = request.account ?? WORKSPACE_OWNER;
+  const current = resolveSearchRoute(policy, account);
+  if (
+    current.kind === 'corrupt' ||
+    (request.searchPlanKey !== undefined && current.key !== request.searchPlanKey)
+  ) {
+    return {
+      decision: 'deny',
+      reason: 'Web search routing changed.',
+      ruleId: null,
+      capabilityId: null,
+    };
+  }
   for (const resource of [route.provider, route.hostname]) {
     const ruled = policy.decide({ action: 'web_read', resource }, principals);
     if (ruled.decision !== 'allow') {
@@ -111,15 +132,19 @@ export function decideSearchProvider(
       };
     }
   }
-  const account = request.account ?? WORKSPACE_OWNER;
   const trust = request.trust ?? {};
   const rootRunId =
     typeof request.rootRunId === 'string' && request.rootRunId ? request.rootRunId : null;
+  const legacy =
+    route.provider === 'tavily' &&
+    current.kind === 'default' &&
+    request.searchPlanKey !== undefined &&
+    request.recordedCrossing?.hosts?.includes(route.hostname) === true;
   const crossing: Crossing = {
     sink: 'net.read',
     hosts: [route.hostname],
-    methods: ['POST'],
-    path: '/search',
+    methods: [legacy ? 'GET' : 'POST'],
+    ...(legacy ? {} : { path: '/search' }),
     hasQuery: true,
     ...(rootRunId ? { workItem: rootRunId } : {}),
   };
@@ -161,7 +186,7 @@ export function decideSearchProvider(
   }
   if (
     result.decision === 'ask' &&
-    appliedCardCovers(policy, request, account, rootRunId, route.hostname)
+    appliedCardCovers(policy, request, account, rootRunId, route.hostname, current)
   ) {
     return {
       decision: 'allow',

@@ -53,7 +53,10 @@ export type SearchProviderEntry = {
   readonly readiness: ProviderReadiness;
 };
 
-export type SearchProviderReadinessMap = Readonly<Record<SearchProviderId, SearchProviderEntry>>;
+export type SearchProviderReadinessMap = {
+  readonly tavily: SearchProviderEntry;
+  readonly exa: SearchProviderEntry & { readonly hostConfigured?: boolean };
+};
 
 const DEFAULT_PROVIDER_LABELS: Readonly<Record<SearchProviderId, string>> = {
   tavily: 'Tavily',
@@ -124,7 +127,9 @@ function accountKeyReadiness(
 
 export function providerReadinessFromSettings(data: WebSearchSettings): SearchProviderReadinessMap {
   let tavilyReadiness: ProviderReadiness;
-  if (data.connected) {
+  if (data.availability?.tavily.status === 'unreadable') {
+    tavilyReadiness = { state: 'unreadable_key' };
+  } else if (data.connected) {
     tavilyReadiness = accountKeyReadiness(data);
   } else if (data.usingHouseholdKey) {
     tavilyReadiness = { state: 'ready', source: 'household' };
@@ -151,7 +156,11 @@ export function providerReadinessFromSettings(data: WebSearchSettings): SearchPr
 
   return {
     tavily: { label: data.label, readiness: tavilyReadiness },
-    exa: { label: exa?.label ?? 'Exa', readiness: exaReadiness },
+    exa: {
+      label: exa?.label ?? 'Exa',
+      readiness: exaReadiness,
+      hostConfigured: !!exa?.hostConfigured,
+    },
   };
 }
 
@@ -232,27 +241,26 @@ export function describeRoutingDisclosure(
   if (value === null) {
     const tavilyReady = isAccountConfigured(providers.tavily.readiness);
     const exaPersonal = isAccountConfigured(providers.exa.readiness);
-    const exaHost = providers.exa.readiness.state === 'host_only';
-
-    let readinessNote: string | null = null;
-    if (exaPersonal) {
-      readinessNote =
-        'Your personal Exa key is saved (checked on first search), and Automatic does not opt into it. Choose One provider only, Priority order, or Blend results to use your Exa key.';
-    } else if (!tavilyReady && exaHost) {
-      readinessNote =
-        'Tavily is not configured for your account; Automatic mode can still use host-configured Exa on this server.';
-    } else if (!tavilyReady && !exaHost) {
-      readinessNote =
-        'Neither provider is ready right now. Add or repair at least one provider key before bots can run web searches.';
-    } else if (tavilyReady && exaHost) {
-      readinessNote =
-        'Host-configured Exa is set on this server and applies to Automatic mode only.';
+    if (providers.exa.hostConfigured || providers.exa.readiness.state === 'host_only') {
+      return {
+        summary: tavilyReady
+          ? 'Automatic sends searches to Tavily and the server’s Exa account together.'
+          : 'Automatic uses the server’s Exa account.',
+        readinessNote:
+          'Host-configured Exa is set on this server and applies to Automatic mode only.',
+      };
     }
-
+    if (!exaPersonal) {
+      return {
+        summary: tavilyReady ? 'Automatic uses Tavily.' : 'Connect a provider to start searching.',
+        readinessNote: null,
+      };
+    }
     return {
-      summary:
-        'Automatic (default): uses Botroom’s existing default search behavior. Saving a personal Exa key does not opt your account into Exa automatically. Usage and charges depend on each queried provider’s own plan.',
-      readinessNote,
+      summary: tavilyReady
+        ? 'Automatic tries Tavily first, then Exa if needed.'
+        : 'Automatic uses your Exa key.',
+      readinessNote: unverifiedNote(['exa'], providers),
     };
   }
 

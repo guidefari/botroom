@@ -1,14 +1,13 @@
-import type { DatabaseSync } from 'node:sqlite';
+import { Cause, Exit } from 'effect';
 import { WORKSPACE_OWNER } from '../access/index.ts';
 import { UNATTENDED_CARD_WINDOW_MS } from '../store/index.ts';
 import {
   DEFAULT_SEARCH_PROVIDER,
-  SearchPreferenceError,
   isPublicLookupTool,
-  readSearchPreference,
   searchProvider,
+  searchPlanKey,
 } from '../tools/index.ts';
-import type { SearchRoutingPreferenceValue } from '../tools/index.ts';
+import type { SearchRoutingPreferenceValue, SearchPlanReader, SearchPlan } from '../tools/index.ts';
 import type { TrustDecision } from '../trust/index.ts';
 import { hash, toolCallKey } from './call-key.ts';
 import { applyHomeOrPublicExemption } from './home-read-exemption.ts';
@@ -34,9 +33,12 @@ type ExplicitSearchRoute = {
   readonly strategy: SearchStrategy;
   readonly providers: readonly ResolvedSearchProvider[];
   readonly hosts: readonly string[];
+  readonly mode: SearchPlan['mode'];
+  readonly hostExa: boolean;
+  readonly key: string;
 };
 type ResolvedSearchRoute =
-  | { readonly kind: 'default'; readonly provider: ResolvedSearchProvider }
+  | { readonly kind: 'default'; readonly provider: ResolvedSearchProvider; readonly key?: string }
   | ExplicitSearchRoute
   | { readonly kind: 'corrupt'; readonly reason: string };
 type SearchRuleRefusal = {
@@ -96,34 +98,46 @@ export function isPublicWebSearch(name: string, args: ToolArgs | null | undefine
   return name === 'web_search' && args?.source === undefined;
 }
 
-export function resolveSearchRoute(db: DatabaseSync, account: string): ResolvedSearchRoute {
-  let preference;
-  try {
-    preference = readSearchPreference(db, account);
-  } catch (error: unknown) {
+export function resolveSearchRoute(
+  policy: Pick<Policy, 'searchPlan'>,
+  account: string,
+): ResolvedSearchRoute {
+  const exit = policy.searchPlan(account);
+  if (Exit.isFailure(exit)) {
+    const error = Cause.findErrorOption(exit.cause);
     return {
       kind: 'corrupt',
       reason:
-        error instanceof SearchPreferenceError
-          ? error.message
-          : 'Web search routing preference could not be read.',
+        error._tag === 'Some' ? error.value.message : 'Web search configuration could not be read.',
     };
   }
-  if (preference === null) {
+  const plan = exit.value;
+  const key = plan === null ? undefined : searchPlanKey(plan);
+  if (
+    plan === null ||
+    (plan.mode === 'automatic' &&
+      !plan.order.some((provider) => provider === 'exa') &&
+      !plan.hostExa)
+  ) {
     const fallback = resolveRegistryProvider(DEFAULT_SEARCH_PROVIDER);
     return fallback
-      ? { kind: 'default', provider: fallback }
+      ? { kind: 'default', provider: fallback, ...(key ? { key } : {}) }
       : { kind: 'corrupt', reason: 'Default search provider is unavailable.' };
   }
   const providers: ResolvedSearchProvider[] = [];
-  for (const id of preference.order) {
+  const order = [...plan.order];
+  if (plan.hostExa) order.push('exa');
+  for (const id of order) {
     const resolved = resolveRegistryProvider(id);
     if (!resolved) return { kind: 'corrupt', reason: 'Unknown search provider route.' };
     providers.push(resolved);
   }
   return {
     kind: 'explicit',
-    strategy: preference.strategy,
+    strategy: plan.strategy,
+    mode: plan.mode,
+    hostExa: plan.hostExa,
+    key: searchPlanKey(plan),
     providers,
     hosts: providers.map((entry) => entry.hostname),
   };
@@ -140,6 +154,7 @@ export function searchCallKey(
     base,
     searchRoute: {
       strategy: route.strategy,
+      ...(route.mode === 'automatic' ? { mode: route.mode, hostExa: route.hostExa } : {}),
       order: route.providers.map((entry) => entry.provider),
       methods: ['POST'],
       path: '/search',
@@ -191,11 +206,11 @@ export function decideWebSearchAttenuation(
   policy: Pick<Policy, 'decide'>,
   account: string,
   principals: string[],
-  db?: DatabaseSync,
+  searchPlan?: SearchPlanReader,
 ): RuleDecision {
   let providers: readonly ResolvedSearchProvider[];
-  if (db) {
-    const route = resolveSearchRoute(db, account);
+  if (searchPlan) {
+    const route = resolveSearchRoute({ searchPlan }, account);
     if (route.kind === 'corrupt') return 'deny';
     providers = route.kind === 'explicit' ? route.providers : [route.provider];
   } else {
@@ -283,12 +298,12 @@ export function evaluateExplicitSearchRoute(
   };
 }
 
-export function decideSearchToolCall(policy: Policy, input: ExplicitSearchCallInput) {
+export function decideSearchToolCall(
+  policy: Policy,
+  input: ExplicitSearchCallInput,
+  route: Exclude<ResolvedSearchRoute, { kind: 'corrupt' }>,
+) {
   const account = input.account ?? WORKSPACE_OWNER;
-  const route = resolveSearchRoute(policy.db, account);
-  if (route.kind === 'corrupt') {
-    return { decision: 'deny', reason: route.reason, capabilityId: null };
-  }
   if (route.kind === 'default') {
     return decideSearchRouteRule(policy, [route.provider], input.principals);
   }

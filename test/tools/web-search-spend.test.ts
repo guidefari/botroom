@@ -25,6 +25,10 @@ const EXA_KEY = 'exa-dev-fixtureKey0123456789';
 const EXA_KEY_2 = 'exa-dev-rotatedKey9876543210';
 const MONTH = Date.UTC(2026, 10, 1);
 const NOW = Date.UTC(2026, 10, 4, 12);
+const ALLOWED_SCOPE: SearchScope = {
+  authorizeProvider: () => true,
+  recordProviderUse: () => true,
+};
 
 const EXA_SPEC: MeteredProviderSpec = {
   id: EXA_SEARCH,
@@ -330,7 +334,11 @@ test('shared web_search cap and overall limit prevent concurrent Tavily and Exa 
   h.keys.set('owner', EXA_SEARCH, EXA_KEY);
   h.budgets.setCap('owner', 'web_search', 0.01);
 
-  const tavilyPromise = h.search.search('owner', { query: 'blend query' }, { runId: 'r1' });
+  const tavilyPromise = h.search.search(
+    'owner',
+    { query: 'blend query' },
+    { ...ALLOWED_SCOPE, runId: 'r1' },
+  );
   await tavilyStarted.promise;
   assert.equal(h.search.reserved.get('owner'), 8_000);
 
@@ -418,7 +426,7 @@ test('cache isolates providers and accounts and invalidates on own and shared ke
   h.keys.set('owner', EXA_SEARCH, EXA_KEY);
   h.credentials.setShared('tavily', true);
 
-  const ownerTavily = await h.search.search('owner', { query: 'same topic' });
+  const ownerTavily = await h.search.search('owner', { query: 'same topic' }, ALLOWED_SCOPE);
   assert.equal(ownerTavily.status, 'ok');
   assert.equal(ownerTavily.cached, false);
 
