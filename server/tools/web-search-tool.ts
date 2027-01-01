@@ -213,7 +213,7 @@ export function webSearchTool<Tool>({
             ...found,
             resumable: true,
             message:
-              'Web search needs a provider key. Add it in Settings → Tools → Web search. Botroom will resume this request once if its original authority still applies. Do not ask the person to repeat the request.',
+              'The person can connect a provider on the search setup card. Never ask for a key in chat. Botroom will resume this request once if permissions still allow it. Do not ask the person to repeat the request.',
           });
       }
       if (Array.isArray(found?.results))

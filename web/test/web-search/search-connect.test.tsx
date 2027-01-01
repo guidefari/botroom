@@ -126,6 +126,7 @@ test('connecting submits once, blocks routing changes while pending, and refresh
   );
 
   const view = await renderInRouter(<WebSearchSection />, workspaceForAccount('acct-connect'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Change routing' }));
   fireEvent.click(await screen.findByRole('button', { name: 'Connect Exa' }));
   fireEvent.change(screen.getByLabelText('Exa API key', { selector: 'input' }), {
     target: { value: 'exa-key-9012' },

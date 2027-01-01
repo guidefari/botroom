@@ -28,7 +28,7 @@ import type {
   RoutedSearchResult,
   SearchRoutingError,
 } from './search-routing.ts';
-import { LIMITS, NO_SEARCH_GUIDANCE, UNTRUSTED_NOTE } from './web-search-query.ts';
+import { LIMITS, UNTRUSTED_NOTE } from './web-search-query.ts';
 import type {
   CheckedQuery,
   ProviderResult,
@@ -104,7 +104,6 @@ function requireProvider(id: PublicSearchProvider): SearchProvider {
 export function tavilyMeteredSpec(spec: SearchProvider): MeteredProviderSpec {
   return {
     ...spec,
-    missingKeyMessage: `Web search isn’t set up. The person can add a ${spec.label} key in Settings → Tools → Web search (1,000 free searches a month). ${NO_SEARCH_GUIDANCE}`,
     costQuantity: { searches: 1, credits: 1 },
     costMeta: { depth: 'basic' },
   };

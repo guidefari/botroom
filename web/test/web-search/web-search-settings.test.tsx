@@ -158,9 +158,11 @@ describe('WebSearchSection integration', () => {
     await screen.findByText(/Saved locally, checked on first use · ending 9012/);
     expect(screen.getByText('Saved, unverified')).toBeTruthy();
     expect(
-      screen.getByRole('radio', { name: /Automatic \(default\)/ }).getAttribute('aria-checked'),
-    ).toBe('true');
-    expect(screen.getByText('Automatic tries Tavily first, then Exa if needed.')).toBeTruthy();
+      screen.getByRole('button', { name: 'Change routing' }).getAttribute('aria-expanded'),
+    ).toBe('false');
+    expect(
+      screen.getByText('Tries Tavily first, then Exa. Exa is checked on first use.'),
+    ).toBeTruthy();
     expect(posts().filter((call) => call.path === '/api/v1/web-search/routing')).toEqual([]);
     expect(container.textContent).not.toContain('exa_regular_key_9012');
 
@@ -218,24 +220,18 @@ describe('WebSearchSection integration', () => {
     expect(screen.getByText('Host key · Automatic only')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Connect Exa' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Remove Exa key' })).toBeNull();
-    expect(
-      screen.getByText(
-        'Host-configured Exa is set on this server and applies to Automatic mode only.',
-      ),
-    ).toBeTruthy();
+    expect(screen.getByText('Uses Tavily and host Exa, Automatic only.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Change routing' }));
 
     fireEvent.click(screen.getByRole('radio', { name: /Priority order/ }));
-    expect(await screen.findByText('Automatic only')).toBeTruthy();
     expect(
-      screen.getByText(
-        'Host-configured for Automatic mode only. Add your own key to use this provider in explicit account routes.',
-      ),
+      await screen.findByText('Exa has no usable key. Host Exa works in Automatic only.'),
     ).toBeTruthy();
 
     fireEvent.click(screen.getByRole('radio', { name: /Blend results/ }));
     expect(
       await screen.findByText(
-        'Only Tavily has a usable account key right now, so queries are sent only to Tavily until another provider has an account key.',
+        'Queries both ready providers in parallel. Only Tavily is used until Exa has a usable key. Host Exa works in Automatic only.',
       ),
     ).toBeTruthy();
   });
@@ -277,6 +273,7 @@ describe('WebSearchSection integration', () => {
     );
 
     await renderInRouter(<WebSearchSection />, workspaceForAccount('acct-routing'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Change routing' }));
 
     const singleRadio = await screen.findByRole('radio', { name: /One provider only/ });
     expect(singleRadio.getAttribute('aria-checked')).toBe('true');
@@ -438,6 +435,7 @@ describe('WebSearchSection integration', () => {
 
     const view = await renderInRouter(<WebSearchSection />, workspaceForAccount('acct-a'));
     await screen.findByText(/Connected · ending 1111/);
+    fireEvent.click(screen.getByRole('button', { name: 'Change routing' }));
 
     fireEvent.click(screen.getByRole('button', { name: 'Connect Exa' }));
     expect(screen.getByLabelText('Exa API key', { selector: 'input' })).toBeTruthy();
@@ -449,11 +447,8 @@ describe('WebSearchSection integration', () => {
     await screen.findByText(/Connected · ending 2222/);
     expect(screen.queryByLabelText('Exa API key', { selector: 'input' })).toBeNull();
     expect(screen.queryByText(/ending 1111/)).toBeNull();
-    expect(
-      within(screen.getByRole('radiogroup', { name: 'Only search with' }))
-        .getByRole('radio', { name: /Exa/ })
-        .getAttribute('aria-checked'),
-    ).toBe('true');
+    expect(screen.getByText('Only Exa')).toBeTruthy();
+    expect(screen.getByText('Tavily excluded. Exa is checked on first use.')).toBeTruthy();
 
     act(() => {
       resolveAccountASave?.();
@@ -465,9 +460,7 @@ describe('WebSearchSection integration', () => {
     );
 
     expect(screen.getByText(/Connected · ending 2222/)).toBeTruthy();
-    expect(
-      screen.getByRole('radio', { name: /One provider only/ }).getAttribute('aria-checked'),
-    ).toBe('true');
+    expect(screen.getByText('Only Exa')).toBeTruthy();
   });
 
   it('unlocks routing controls when a successful save returns structurally identical cached data', async () => {
@@ -493,6 +486,7 @@ describe('WebSearchSection integration', () => {
     );
 
     await renderInRouter(<WebSearchSection />, workspaceForAccount('acct-identical'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Change routing' }));
 
     const blendRadio = await screen.findByRole('radio', { name: /Blend results/ });
     fireEvent.click(blendRadio);
@@ -558,6 +552,7 @@ describe('WebSearchSection integration', () => {
     );
 
     await renderInRouter(<WebSearchSection />, workspaceForAccount('acct-serial'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Change routing' }));
 
     fireEvent.click(await screen.findByRole('button', { name: 'Replace Tavily key' }));
     fireEvent.change(screen.getByLabelText('New Tavily API key', { selector: 'input' }), {
