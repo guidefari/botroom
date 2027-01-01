@@ -77,7 +77,7 @@ export function TregSettings({
         <div className="px-4 py-3">
           <SearchKeyForm
             settings={provider}
-            replacing={status.connected}
+            mode={status.connected ? 'replace' : 'add'}
             busy={locked}
             onSave={(target, key) => onMutate(() => saveSearchKey(target, key))}
             onDone={() => setEditing(false)}

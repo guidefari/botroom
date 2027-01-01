@@ -50,7 +50,7 @@ export function SearchProviderRow({
           <KeyRowActions
             saved={data.connected}
             busy={busy}
-            addLabel="Add key"
+            addLabel="Connect"
             canAdd={data.storage}
             targetLabel={data.label}
             onEdit={onEdit}

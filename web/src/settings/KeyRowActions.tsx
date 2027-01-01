@@ -21,7 +21,7 @@ export function KeyRowActions({
     return (
       <Button
         disabled={busy || !canAdd}
-        aria-label={targetLabel ? `${addLabel} for ${targetLabel}` : undefined}
+        aria-label={targetLabel ? `${addLabel} ${targetLabel}` : undefined}
         onClick={onEdit}
       >
         {addLabel}

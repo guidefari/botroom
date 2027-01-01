@@ -178,6 +178,8 @@ function Loaded({
         <Group title={data.exa ? 'Search providers' : 'Search provider'}>
           {providers.map((item) => {
             const editing = editingProvider === item.provider;
+            const excluded =
+              data.routing != null && !data.routing.order.some((id) => id === item.provider);
             return (
               <Fragment key={item.provider}>
                 <SearchProviderRow
@@ -189,10 +191,19 @@ function Loaded({
                 />
                 {editing && (
                   <div className="flex flex-col gap-4 px-4 py-3">
-                    {!item.connected && <SearchKeySteps settings={item} />}
+                    {!item.connected && (
+                      <>
+                        <SearchKeySteps settings={item} />
+                        <p className="text-sm leading-5 text-muted-foreground">
+                          {excluded
+                            ? `Your search routing excludes ${item.label}, so bots will not send searches to it. If you change routing to include ${item.label}, ${item.label} will receive the search query and bill your account according to your plan.`
+                            : `When your bots use ${item.label}, ${item.label} receives the search query and bills your account according to your plan.`}
+                        </p>
+                      </>
+                    )}
                     <SearchKeyForm
                       settings={item}
-                      replacing={item.connected}
+                      mode={item.connected ? 'replace' : 'connect'}
                       busy={anyBusy}
                       onSave={(target, key) => runMutation('key', () => saveSearchKey(target, key))}
                       onDone={() => setEditingProvider(null)}

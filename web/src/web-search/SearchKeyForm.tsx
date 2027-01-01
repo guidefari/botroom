@@ -54,14 +54,17 @@ export function SearchKeySteps({ settings }: { settings: Pick<WebSearchSettings,
 
 export function SearchKeyForm({
   settings,
-  replacing = false,
+  mode = 'add',
   busy = false,
   onSave,
   onDone,
   onCancel,
 }: {
-  settings: Pick<WebSearchSettings, 'provider' | 'label' | 'verification' | 'verificationNote'>;
-  replacing?: boolean;
+  settings: Pick<
+    WebSearchSettings,
+    'provider' | 'label' | 'verification' | 'verificationNote' | 'householdCanUse'
+  >;
+  mode?: 'add' | 'connect' | 'replace';
   busy?: boolean;
   onSave?: (provider: string, key: string) => Promise<boolean>;
   onDone: () => void;
@@ -74,10 +77,14 @@ export function SearchKeyForm({
   const fieldId = useId();
   const firstUse = settings.verification === 'first_use';
   const inputProps = KEY_INPUT[settings.provider] ?? DEFAULT_KEY_INPUT;
-  const idleLabel = firstUse ? 'Save key' : 'Check and save';
-  const pendingLabel = firstUse ? 'Saving…' : 'Checking…';
+  const saveLabels = firstUse ? ['Save key', 'Saving…'] : ['Check and save', 'Checking…'];
+  const [idleLabel, pendingLabel] = mode === 'connect' ? ['Connect', 'Connecting…'] : saveLabels;
   const pending = action.pending === 'key';
   const locked = pending || busy;
+  const usage =
+    settings.householdCanUse === true
+      ? 'Your household can use it until they add their own'
+      : 'Only your requests use it';
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (locked) return;
@@ -102,7 +109,7 @@ export function SearchKeyForm({
   return (
     <form onSubmit={submit} className="flex flex-col gap-2" data-search-key-form>
       <Label htmlFor={fieldId}>
-        {replacing ? `New ${settings.label} API key` : `${settings.label} API key`}
+        {mode === 'replace' ? `New ${settings.label} API key` : `${settings.label} API key`}
       </Label>
       <div className="flex flex-col gap-2 sm:flex-row">
         <Input
@@ -138,8 +145,8 @@ export function SearchKeyForm({
       <InlineError message={action.error} className="px-0" />
       <p className="text-sm text-muted-foreground">
         {firstUse
-          ? `${settings.verificationNote ?? 'Saved locally, checked on first use.'} Botroom stores it encrypted without calling ${settings.label} yet. Only your requests use it, and you’ll only see its last four characters.`
-          : `Botroom checks it with ${settings.label}, then stores it encrypted. Only your requests use it, and you’ll only see its last four characters.`}
+          ? `${settings.verificationNote ?? 'Saved locally, checked on first use.'} Botroom stores it encrypted without calling ${settings.label} yet. ${usage}, and you’ll only see its last four characters.`
+          : `Botroom checks it with ${settings.label}, then stores it encrypted. ${usage}, and you’ll only see its last four characters.`}
       </p>
     </form>
   );

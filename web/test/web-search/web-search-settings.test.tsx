@@ -124,20 +124,30 @@ describe('WebSearchSection integration', () => {
 
     const { container } = await renderInRouter(<WebSearchSection />, workspaceForAccount('acct-1'));
 
-    const addExa = await screen.findByRole('button', { name: 'Add key for Exa' });
+    const connectExa = await screen.findByRole('button', { name: 'Connect Exa' });
     expect(screen.getByText(/\$1\.25 of \$5\.00 this month/)).toBeTruthy();
     expect(screen.getByRole('switch', { name: 'Use Treg' })).toBeTruthy();
 
-    fireEvent.click(addExa);
+    fireEvent.click(connectExa);
     const input = screen.getByLabelText('Exa API key', { selector: 'input' });
     expect(input.getAttribute('type')).toBe('password');
     expect(input.getAttribute('maxlength')).toBe('256');
-    expect(screen.getByRole('button', { name: 'Save key' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Connect' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Save key' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Check and save' })).toBeNull();
     expect(screen.getByText(/Botroom stores it encrypted without calling Exa yet/)).toBeTruthy();
+    expect(
+      screen.getByText(/Only your requests use it, and you’ll only see its last four characters\./),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        /When your bots use Exa, Exa receives the search query and bills your account according to your plan\./,
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Your search routing excludes Exa/)).toBeNull();
 
     fireEvent.change(input, { target: { value: 'exa_regular_key_9012' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save key' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
 
     await screen.findByText(/Key ending 9012\. Saved locally, checked on first use\./);
     expect(screen.getByText('Saved, unverified')).toBeTruthy();
@@ -159,7 +169,7 @@ describe('WebSearchSection integration', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove Exa key' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Remove key' }));
 
-    await screen.findByRole('button', { name: 'Add key for Exa' });
+    await screen.findByRole('button', { name: 'Connect Exa' });
     expect(
       posts()
         .filter((call) => call.path.startsWith('/api/v1/web-search/key'))
@@ -193,7 +203,7 @@ describe('WebSearchSection integration', () => {
     await renderInRouter(<WebSearchSection />, workspaceForAccount('acct-host'));
 
     expect(await screen.findByText('Host configured')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Add key for Exa' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Connect Exa' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Remove Exa key' })).toBeNull();
     expect(
       screen.getByText(
@@ -416,7 +426,7 @@ describe('WebSearchSection integration', () => {
     const view = await renderInRouter(<WebSearchSection />, workspaceForAccount('acct-a'));
     await screen.findByText(/Key ending 1111\. Only your requests use it\./);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Add key for Exa' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Connect Exa' }));
     expect(screen.getByLabelText('Exa API key', { selector: 'input' })).toBeTruthy();
     fireEvent.click(screen.getByRole('radio', { name: /Blend results/ }));
 
@@ -544,7 +554,7 @@ describe('WebSearchSection integration', () => {
 
     const blendRadio = screen.getByRole('radio', { name: /Blend results/ });
     const tregSwitch = screen.getByRole('switch', { name: 'Use Treg' });
-    const addExaButton = screen.getByRole('button', { name: 'Add key for Exa' });
+    const addExaButton = screen.getByRole('button', { name: 'Connect Exa' });
 
     await waitFor(() => {
       expect(blendRadio.getAttribute('aria-disabled')).toBe('true');
@@ -565,7 +575,7 @@ describe('WebSearchSection integration', () => {
     fireEvent.click(tregSwitch);
     await waitFor(() => {
       expect(blendRadio.getAttribute('aria-disabled')).toBe('true');
-      expect(screen.getByRole('button', { name: 'Add key for Exa' }).hasAttribute('disabled')).toBe(
+      expect(screen.getByRole('button', { name: 'Connect Exa' }).hasAttribute('disabled')).toBe(
         true,
       );
     });
